@@ -30,6 +30,10 @@ sleep 30 & p=\$!
 echo "\$p" > "\$pf"
 mkdir -p "$W/proc/\$p"
 basename "\$0" > "$W/proc/\$p/comm"
+if [ "\$(basename "\$0")" = wpa_supplicant ]; then
+    mkdir -p "$W/run/wpa_supplicant"
+    touch "$W/run/wpa_supplicant/wlan0"
+fi
 EOF
 cat > "$W/bin/kindle" <<EOF
 #!/bin/sh
@@ -43,7 +47,28 @@ fi
 EOF
 printf '#!/bin/sh\ncat %s/modules 2>/dev/null\n' "$W" > "$W/bin/lsmod"
 printf '#!/bin/sh\n[ -d %s/net/wlan0 ]\n' "$W" > "$W/bin/ifconfig"
-printf '#!/bin/sh\necho "wpa_cli $*" >> %s/calls\n' "$W" > "$W/bin/wpa_cli"
+cat > "$W/bin/wpa_cli" <<EOF
+#!/bin/sh
+act= pf=
+for a in "\$@"; do :; done
+args="\$*"
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+    -a) act=\$2; shift ;;
+    -P) pf=\$2; shift ;;
+    disconnect) echo "wpa_cli \$args" >> "$W/calls"; exit 0 ;;
+    status) exit 0 ;;
+    esac
+    shift
+done
+if [ -n "\$act" ] && [ -n "\$pf" ]; then
+    sleep 30 & p=\$!
+    echo "\$p" > "\$pf"
+    mkdir -p "$W/proc/\$p"
+    echo wpa_cli > "$W/proc/\$p/comm"
+    if [ ! -f "$W/us/wifi.off" ]; then "\$act" wlan0 CONNECTED; fi
+fi
+EOF
 cp "$W/bin/daemon" "$W/bin/wpa_supplicant"
 cp "$W/bin/daemon" "$W/bin/udhcpc"
 chmod +x "$W"/bin/* "$W/wlan"
@@ -62,31 +87,34 @@ printf 'fsl,imx6sll\0' > "$W/compatible"
 mkdir "$W/net/wlan0"; echo "bcmdhd 1 0" > "$W/modules"
 up
 [ ! -f "$W/calls" ] || fail "boot loaded the driver again"
-[ -f "$W/run/wpa_supplicant.pid" ] && [ -f "$W/run/udhcpc.wlan0.pid" ] || fail "boot started no daemons"
+[ -f "$W/run/wpa_supplicant.pid" ] && [ -f "$W/run/wpa_cli.pid" ] && [ -f "$W/run/udhcpc.wlan0.pid" ] || fail "boot started no daemons"
 
-# A repeated up must not start a second set of daemons.
+# A repeated up or second CONNECTED event must not duplicate daemons.
 wpa=$(cat "$W/run/wpa_supplicant.pid")
+cli=$(cat "$W/run/wpa_cli.pid")
 dhcp=$(cat "$W/run/udhcpc.wlan0.pid")
 up
-[ "$wpa" = "$(cat "$W/run/wpa_supplicant.pid")" ] && [ "$dhcp" = "$(cat "$W/run/udhcpc.wlan0.pid")" ] || fail "duplicate startup"
+"$W/wlan" wlan0 CONNECTED
+[ "$wpa" = "$(cat "$W/run/wpa_supplicant.pid")" ] && [ "$cli" = "$(cat "$W/run/wpa_cli.pid")" ] && [ "$dhcp" = "$(cat "$W/run/udhcpc.wlan0.pid")" ] || fail "duplicate startup"
 
-# PW4, a suspend: down stops both daemons before the driver goes, up brings it back.
+# PW4, a suspend: down stops all daemons before the driver goes, up brings it back.
 sh "$W/wlan" down
 [ "$(cat "$W/calls")" = "kindle modprobe -r bcmdhd" ] || fail "down did not unload the idle driver"
-[ ! -d "$W/net/wlan0" ] && [ ! -f "$W/run/udhcpc.wlan0.pid" ] || fail "down left Wi-Fi up"
+[ ! -d "$W/net/wlan0" ] && [ ! -f "$W/run/wpa_cli.pid" ] && [ ! -f "$W/run/udhcpc.wlan0.pid" ] || fail "down left Wi-Fi up"
 rm "$W/calls"
 touch "$W/us/wifi.off"
 up
 [ "$(cat "$W/calls")" = "kindle modprobe bcmdhd iface_name=wlan0 nvram_path=/x/nvram_wfo.txt
 wpa_cli -p $W/run/wpa_supplicant -i wlan0 disconnect" ] || fail "up did not reload the driver and keep Wi-Fi off"
+[ ! -f "$W/run/udhcpc.wlan0.pid" ] || fail "wifi.off started udhcpc"
 rm "$W/calls" "$W/us/wifi.off"
 
 # PW3: the helper must leave the network alone, including the daemons.
 wpa=$(cat "$W/run/wpa_supplicant.pid")
-dhcp=$(cat "$W/run/udhcpc.wlan0.pid")
+cli=$(cat "$W/run/wpa_cli.pid")
 printf 'fsl,imx6sl\0' > "$W/compatible"
 sh "$W/wlan" down
 sh "$W/wlan" up
 [ ! -f "$W/calls" ] || fail "the PW3's driver was touched"
-[ "$wpa" = "$(cat "$W/run/wpa_supplicant.pid")" ] && [ "$dhcp" = "$(cat "$W/run/udhcpc.wlan0.pid")" ] || fail "the PW3's daemons were touched"
+[ "$wpa" = "$(cat "$W/run/wpa_supplicant.pid")" ] && [ "$cli" = "$(cat "$W/run/wpa_cli.pid")" ] || fail "the PW3's daemons were touched"
 echo "wlan: ok"

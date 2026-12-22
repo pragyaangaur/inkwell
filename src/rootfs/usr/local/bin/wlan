@@ -5,13 +5,48 @@
 # only a reboot frees it, so on the PW4 the driver goes too, with the stop
 # and start commands from the firmware's platform_variables, as Amazon's
 # own wifim job does. The PW3 uses its original networking path.
-# wpa_supplicant saves joined networks back to linux/wifi.conf.
+# wpa_supplicant saves joined networks back to linux/wifi.conf, and wpa_cli -a
+# invokes this script on CONNECTED events so DHCP starts as soon as the link
+# is up instead of firing before association completes.
 # Usage: wlan up | down
 U=/mnt/us/linux
 WIFI=$U/wifi.conf
 WPA_PID=/run/wpa_supplicant.pid
+WPA_CLI_PID=/run/wpa_cli.pid
 DHCP_PID=/run/udhcpc.wlan0.pid
-case "$1" in up | down) ;; *) echo "usage: wlan up|down" >&2; exit 2 ;; esac
+
+# Validate a PID file before signalling any process. Keep a live daemon's
+# PID file if it fails to stop, and never unload a driver still in use.
+pid_running() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$1" -gt 1 ] 2>/dev/null && kill -0 "$1" 2>/dev/null &&
+        [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "$2" ]
+}
+
+running() {
+    [ -f "$1" ] && pid_running "$(cat "$1")" "$2"
+}
+
+# Action-script callback from wpa_cli -a: runs outside /run/wlan.lock.
+case "$1:${2-}" in
+*:CONNECTED)
+    exec >>/var/log/own.log 2>&1
+    if running "$DHCP_PID" udhcpc; then
+        kill -USR1 "$(cat "$DHCP_PID")" 2>/dev/null
+        exit 0
+    fi
+    rm -f "$DHCP_PID"
+    exec udhcpc -i "$1" -b -S -p "$DHCP_PID"
+    ;;
+*:DISCONNECTED)
+    exit 0
+    ;;
+up: | down:) ;;
+*)
+    echo "usage: wlan up|down" >&2
+    exit 2
+    ;;
+esac
 exec >>/var/log/own.log 2>&1
 
 [ -r /proc/device-tree/compatible ] && tr '\0' ' ' < /proc/device-tree/compatible | grep -q imx6sll || exit 0
@@ -29,18 +64,6 @@ while [ "$i" -lt 100 ]; do
     sleep 0.1
 done
 [ "$locked" = 1 ] || { echo "wlan $1: busy"; exit 1; }
-
-# Validate a PID file before signalling any process. Keep a live daemon's
-# PID file if it fails to stop, and never unload a driver still in use.
-pid_running() {
-    case "$1" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$1" -gt 1 ] 2>/dev/null && kill -0 "$1" 2>/dev/null &&
-        [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "$2" ]
-}
-
-running() {
-    [ -f "$1" ] && pid_running "$(cat "$1")" "$2"
-}
 
 stop() {
     [ -f "$1" ] || return 0
@@ -60,6 +83,7 @@ stop() {
 
 down() {
     [ -n "$wifim_STOP_CMD" ] && [ -n "$wifim_START_CMD_wifi" ] || { echo "wlan down: missing firmware commands"; return 1; }
+    stop "$WPA_CLI_PID" wpa_cli || return 1
     stop "$DHCP_PID" udhcpc || return 1
     stop "$WPA_PID" wpa_supplicant || return 1
     if lsmod | grep -q '^bcmdhd '; then kindle $wifim_STOP_CMD || return 1; fi
@@ -82,9 +106,17 @@ up() {
         wpa_supplicant -B -i wlan0 -D nl80211 -c "$WIFI" -P "$WPA_PID" || return 1
     fi
     [ -f $U/wifi.off ] && wpa_cli -p /run/wpa_supplicant -i wlan0 disconnect >/dev/null
-    if ! running "$DHCP_PID" udhcpc; then
-        rm -f "$DHCP_PID"
-        udhcpc -i wlan0 -b -S -p "$DHCP_PID" || return 1
+    i=0
+    while [ "$i" -lt 40 ]; do [ -e /run/wpa_supplicant/wlan0 ] && break; i=$((i + 1)); sleep 0.05; done
+    if ! running "$WPA_CLI_PID" wpa_cli; then
+        rm -f "$WPA_CLI_PID"
+        wpa_cli -B -p /run/wpa_supplicant -i wlan0 -P "$WPA_CLI_PID" -a "$0" || return 1
+    fi
+    # If wpa_supplicant already finished associating before wpa_cli attached,
+    # trigger DHCP immediately so we don't miss the event.
+    if [ ! -f $U/wifi.off ] && ! running "$DHCP_PID" udhcpc &&
+        wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | grep -q '^wpa_state=COMPLETED$'; then
+        "$0" wlan0 CONNECTED || return 1
     fi
     echo "wlan up"
 }
