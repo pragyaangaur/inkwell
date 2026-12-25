@@ -135,7 +135,7 @@ Waking by the alarm to update was tested on a Paperwhite 4, with a sleep screen 
 
 ## Updating over Wi-Fi
 
-OTA is available for testing in [v1.8.0-beta.6 (common)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.8.0-beta.6) and [v1.9.0-beta.6 (PW4)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.9.0-beta.6). Install the beta for your model over USB first. A [physical PW4 report](https://github.com/pragyaangaur/inkwell/issues/48) confirms OTA from beta.3 to beta.5 and retained owner settings. Physical rollback, scheduled wake and PW3 OTA still need testing.
+OTA is available for testing in [v1.8.0-beta.7 (common)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.8.0-beta.7) and [v1.9.0-beta.7 (PW4)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.9.0-beta.7). Install the beta for your model over USB first. A [physical PW4 report](https://github.com/pragyaangaur/inkwell/issues/48) confirms OTA from beta.3 to beta.5 and retained owner settings. Physical rollback, scheduled wake and PW3 OTA still need testing.
 
 In Settings, tap **Software update**, then **Check for updates**. Inkwell asks GitHub for the newest release of its own edition, common or PW4, downloads it, and checks it against the release's `SHA256SUMS` before it keeps anything. The update installs at the next restart. It goes next to the running system, never over it, and the version it replaces stays on the drive as `linux/alpine.img.old`.
 
@@ -148,6 +148,50 @@ Turn on **Beta releases** on the same screen to also get prereleases, such as `1
 The Library reads its settings from `linux/library.conf` on the Kindle's drive. Copy `linux/library.conf.example` from the release to `library.conf` and set `url =` to the address of your server's OPDS catalogue, such as `http://192.168.1.10:8765/api/v1/opds` for BookOrbit or `http://192.168.1.10:8083/opds` for Calibre-Web. Servers that ask for a login also need `user =` and `pass =`. BookOrbit wants an OPDS user from its settings, not your web login. The login travels unencrypted over `http://`, so keep it to a network you trust or use HTTPS. Library sends the configured login only when requesting URLs on the configured origin.
 
 Books are saved under their title with the ending for their format, preferring EPUB, then PDF, MOBI, FB2, CBZ and text. A book already in `documents` says "on device" and opens without Wi-Fi. Over SSH, `library --check` prints the start of the catalogue and `library --check "some words"` a search of it, without touching the screen. Reading progress stays on the Kindle and is not sent back to the server.
+
+## Apps from a catalog
+
+`inkwell-apps` installs, updates and removes apps that are not part of the image, such as Verso or the USB Touchpad. It is an opt-in beta feature and needs Wi-Fi. Catalog apps run with the same root privileges as the rest of Inkwell; only add catalogs whose maintainers you trust. In Settings, tap **Apps** to see the apps for this Kindle. Tap one to read where it comes from, what it needs and every file it writes, then tap **Install**, **Update** or **Remove**. An app from a catalog Inkwell has not reviewed says so above **Install**, and tapping it is your opt-in. The screen runs `inkwell-apps` for every step, so it makes the same checks. The same commands work in the terminal or over SSH:
+
+```
+inkwell-apps list                 apps for this Kindle, from every catalog
+inkwell-apps show verso           where it comes from, what it needs, every file it writes
+inkwell-apps install verso --yes --unreviewed --expect=DIGEST  after reading show
+inkwell-apps update verso --yes --unreviewed --expect=DIGEST
+inkwell-apps remove verso
+inkwell-apps catalogs add URL     opt in to a catalog Inkwell has not reviewed
+```
+
+The image does not name a reviewed catalog yet, so every catalog is one you add, and its apps install only with `--unreviewed`. The reviewed catalog, once there is one, goes in `/etc/own/catalog`. The catalogs you add are listed in `linux/catalogs` on the drive. An app whose `editions` or `boards` leave out your Kindle is not offered.
+
+**How it works.** Nothing from a download runs. `inkwell-apps` downloads each file into `linux/.apps-stage` and checks it against the SHA-256 in the manifest. It then checks every path against the folders the app owns, and only then moves the files into place, each through a temporary name. An app owns `/usr/local/apps/<id>/` and at most one folder at the top of the drive, such as `/mnt/us/verso`. The drive's own folders, such as `linux`, `documents` and `fonts`, are never an app's. Installing is refused when a file already exists and is not the app's, when another app owns the folder, or when the home screen already has the app's label or command. Archives with links, devices, absolute names or `..` are refused. Every new file goes in under a fresh temporary name, so nothing left at a fixed name is followed. An update refuses to replace a file the owner changed after the install, and remove checks every recorded path against the app's folders. The drive is FAT, so folder names match whatever their case, and an app owns at most one of them. Only one `inkwell-apps` installs, updates or removes at a time. `show` ends with a `confirm:` digest of the catalog and manifest it read, and `install ID --yes --expect=DIGEST` refuses anything else, so what you confirm is what installs. `/etc/own/installed/<id>` records each file and its hash, and during an update the old hashes too, so a power cut leaves a record remove can still use. Remove and update delete only the files whose hash still matches, so a file that changed after it was installed, such as reading state, stays. The app's home line goes to the end of `/etc/own/apps`, and the home screen shows it within a minute, after you leave an app, or when it wakes, with no restart. Home has 20 slots, so an install with a home icon is refused when the grid is full. If power is lost during an install or update, remove the interrupted install before retrying. Installed apps go with an update over Wi-Fi, because `/usr/local/apps` and `/etc/own/installed` are in `/etc/own/keep`.
+
+**Adding an app to a catalog.** A catalog is any HTTPS address with a file named `index`, which lists one app ID per line, and a folder per app with a `manifest`. The app ID uses lowercase letters, digits and `-`. A manifest is plain text, one setting per line, and lines that start with `#` are ignored:
+
+```
+inkwell-app 1
+id touchpad-usb
+name Touchpad USB
+version 1
+editions common pw4
+boards pw4
+source https://github.com/jellydn/inkwell/tree/f03134ac710f26ff5e437de73114ad76b19be233
+provenance touchpad: src/ui/touchpad.c built with build-ui.sh's flags. Release touchpad-usb-1.
+licence MIT
+needs usb-port Unloads USB networking while open and puts the saved setup back on exit.
+file /usr/local/apps/touchpad-usb/touchpad 755 b3c0d118…bb62 https://github.com/jellydn/inkwell/releases/download/touchpad-usb-1/touchpad
+home Touchpad|touchpad|/usr/local/apps/touchpad-usb/touchpad
+```
+
+- `id`, `name`, `version`, `source` and `provenance` are required. `source` should point at the exact commit, and `provenance` says how the files were built from it.
+- `editions` (`common`, `pw4`) and `boards` (`pw3`, `pw4`) limit where it installs. Leave them out for every Kindle.
+- Each `file` line is the destination, its mode, the SHA-256 of the download and its URL.
+- An app with many files gives one `archive` line instead (its SHA-256 and the URL of a zip or tar), and one or more `extract` lines that map a folder in the archive to a destination, such as `extract verso/ /mnt/us/verso/`.
+- `owns /mnt/us/<folder>` claims the one drive folder, if the app needs one.
+- `needs` lines tell the owner what the app takes, such as the screen or the USB port. `show` prints them before an install.
+- `home` is the line for the home screen, in the `Label|icon|command` form of `/etc/own/apps`. Pick an icon from the list at the top of that file.
+
+To test a catalog of your own, put it on a branch, for example, and add its raw address with `inkwell-apps catalogs add`. Then install from it with `--unreviewed`. `sha256sum` gives the hashes. Bump `version` when a file changes, so `update` picks it up.
 
 ## Going back to the normal Kindle
 
