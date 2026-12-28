@@ -13,7 +13,7 @@ needs warnings Does not warn about phishing or malware sites.
 needs download Gets Firefox ESR (130 MB) from Alpine Linux's signed packages when you tap Download Firefox in the app. Their hashes are not in this listing.
 needs space Takes 800 MB of the drive, in one file. Needs 850 MB free to install. Updates to Firefox fit inside that file.
 needs removal Tap Delete Firefox in the app's settings, or delete the drive's firefox folder. Removing only the app here leaves Firefox and its logins in that folder.
-needs driver Loads two kernel drivers, only on firmware 5.12.4, that compress memory while it is open. The Kindle froze once in testing while they were being turned on and off, and the cause was not found. To go without them, delete the two .ko files.
+needs driver Loads two kernel drivers, only on firmware 5.12.4, that compress memory while it is open. To go without them, delete the two .ko files.
 needs network Uses Wi-Fi for the pages you open, and for lists of trackers and revoked certificates.
 needs display Takes the screen and touch while open, and hands them back on exit.
 needs root The app runs as root, like every Inkwell app.

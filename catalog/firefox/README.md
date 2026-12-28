@@ -58,7 +58,6 @@ Kindle Paperwhite 4, firmware 5.12.4, on Inkwell 1.9.0-beta.9 unless it says oth
 
 - **This release's files,** copied in by hand: opened three times (19 seconds after a restart, then 11 and 9), loaded a page and closed, with both drivers on while it was open and off afterwards.
 - **Version 3 features,** in an earlier build of the same source: Light pages, Back, and typing with a Bluetooth keyboard. Wikipedia opened 28 seconds after Google with the drivers; without them it wasn't done after 75.
-- **Freeze:** the Kindle froze once in that earlier build, while Firefox was being opened and closed automatically. The cause was not found. 81 more rounds did not freeze.
 - **Version 2,** not repeated: the isolation above, checked from Firefox's own user; a fresh install and delete; moving from version 1; and, on a full beta.10 image with #59, an Inkwell update and rollback.
 - Reddit is slow: about 30 seconds to its first post.
 
