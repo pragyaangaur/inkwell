@@ -1,0 +1,93 @@
+#!/bin/sh
+# hibernate: saves memory to flash and cuts the power, like Amazon's
+# /usr/sbin/snapshot does, but without the Amazon services that script talks
+# to. The sleep screen runs it when Settings says so, with Wi-Fi already down
+# and nothing drawing. PW4 only, with its falcon driver. The boot loader puts
+# memory back when the power button is pressed, and this script carries on
+# where it stopped.
+# mmcblk1p6 tells the boot loader what to restore the screen with:
+#   sector 0   a list of name=value lines, written last, erased on waking
+#   sector 8+  the panel's waveform and the EPDC's working buffer
+# Usage: hibernate check   prepares everything in /tmp and writes nothing
+#        hibernate now     hibernates; 0 once awake again, 1 if it didn't
+MISC=/dev/mmcblk1p6
+WFM=/dev/mmcblk1p2
+WB=/proc/eink/waveform/working_buffer
+WB_SIZE=3104512 # 1448 lines of 1072 pixels, 2 bytes each
+LOG=/var/log/own.log
+T=/tmp/hibernate
+CONF=$T/config
+GOV=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+
+log() { echo "$(date '+%F %T') hibernate: $*" | tee -a $LOG; }
+die() { log "refused: $*"; echo ondemand > $GOV; cleanup; exit 1; }
+cleanup() { umount $T/wfm 2>/dev/null; rm -rf $T; }
+size() { stat -c %s "$1"; }
+
+case "$1" in check | now) ;; *) echo "usage: hibernate check|now" >&2; exit 2 ;; esac
+tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null | grep -q imx6sll || { echo "PW4 only" >&2; exit 1; }
+[ -e /sys/devices/platform/falconblk/uevent ] && [ -w /proc/falcon/snap ] || die "no falcon driver"
+[ "$(blockdev --getsize64 $MISC)" = 16777216 ] || die "$MISC is not the partition expected"
+[ "$(cat /sys/class/power_supply/bd71827_bat/capacity)" -ge 10 ] || die "battery below 10%"
+[ "$1" = check ] || [ "$(cat /sys/class/power_supply/bd71827_ac/online)" = 0 ] || die "the cable is in"
+
+[ "$1" = check ] || ! lsmod | grep -q '^bcmdhd ' || die "Wi-Fi is on"
+
+cleanup; mkdir -p $T/wfm; : > $CONF
+next=8
+add() { # name file: where the file will go in $MISC
+    echo "$1_size=$(size "$2")" >> $CONF
+    echo "$1_offset=$next" >> $CONF
+    eval "$1_at=$next"
+    next=$((next + $(size "$2") / 512 + 1))
+    [ $next -lt 32768 ] || die "the screen data does not fit"
+}
+mount -t vfat -o ro $WFM $T/wfm || die "no waveform partition"
+w=$(ls $T/wfm/waveform_to_use/*wrf* 2>/dev/null | head -n 1)
+[ -n "$w" ] || die "no waveform file"
+case "$w" in *.gz) cp "$w" $T/waveform ;; *) gzip -9 -c "$w" > $T/waveform ;; esac
+umount $T/wfm
+gzip -t < $T/waveform || die "bad waveform copy"
+
+[ "$1" = check ] || echo performance > $GOV
+back() { echo ondemand > $GOV; cleanup; }
+# The driver hands the buffer out 2 KB a read and keeps its place between
+# opens: only a read that finds the end starts it over. So read to the end
+# first, then copy it twice. The copies differ if it was out of step.
+copy() { dd if=$WB of="$1" bs=2048 count=1600 2>/dev/null; }
+steady() { copy /dev/null; copy $T/buffer; copy $T/again; [ "$(size $T/buffer)" = $WB_SIZE ] && cmp -s $T/buffer $T/again; }
+# The sleep screen may still be settling on the panel.
+steady || { sleep 1; steady; } || { sleep 2; steady; } || {
+    log "refused: no steady copy of the screen's working buffer"
+    back; exit 1
+}
+rm $T/again
+add waveform $T/waveform
+add working_buffer $T/buffer
+echo "working_buffer_addr=$(cat /proc/eink/waveform/working_buffer_addr)" >> $CONF
+echo type=1 >> $CONF
+if [ "$1" = check ]; then cat $CONF; ls -l $T; cleanup; exit 0; fi
+
+erase() { dd if=/dev/zero of=$MISC bs=512 count=9 conv=fsync 2>/dev/null; }
+erase || { log "can't write $MISC"; back; exit 1; }
+dd if=$T/waveform of=$MISC bs=512 seek=$waveform_at conv=fsync 2>/dev/null &&
+    dd if=$T/buffer of=$MISC bs=512 seek=$working_buffer_at conv=fsync 2>/dev/null &&
+    dd if=$CONF of=$MISC bs=512 conv=fsync 2>/dev/null || { erase; log "can't write $MISC"; back; exit 1; }
+rm -f $T/waveform $T/buffer
+log "hibernating at $(cat /sys/class/power_supply/bd71827_bat/capacity)%"
+sync; echo 3 > /proc/sys/vm/drop_caches
+console=$(cat /sys/module/printk/parameters/console_suspend)
+echo N > /sys/module/printk/parameters/console_suspend
+echo 1 > /proc/falcon/idleload
+t0=$(cut -d. -f1 /proc/uptime)
+echo 0h > /proc/falcon/snap; rc=$?
+# Power is cut in there. From here on the Kindle is awake again.
+erase
+hwclock -s -u
+echo "$console" > /sys/module/printk/parameters/console_suspend
+s=$(cat /proc/falcon/boot_status)
+log "awake: status $s, write $rc, uptime $t0 -> $(cut -d. -f1 /proc/uptime), $(cat /sys/class/power_supply/bd71827_bat/capacity)%"
+back
+# "boot" when the boot loader put memory back, "snap" and the rest when the
+# power was never cut.
+[ "$s" = boot ]

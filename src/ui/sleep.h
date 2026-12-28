@@ -386,6 +386,44 @@ static int sleep_hook_run(const sleep_hook *h, const char *event, long timeout_m
     }
 }
 
+/* Hibernation: a PW4 can save memory to flash and cut the power, as Amazon's
+ * software does after an hour asleep. Waking takes the boot loader some
+ * seconds instead of one. linux/hibernate-after, which Settings writes, holds
+ * the minutes asleep before it, "now" to do it as soon as it sleeps, or 0 for
+ * never, as without the file. */
+#ifndef HIBERNATE
+#define HIBERNATE "/usr/local/bin/hibernate"
+#endif
+#ifndef HIBERNATE_AFTER
+#define HIBERNATE_AFTER "/mnt/us/linux/hibernate-after"
+#endif
+#define HIBERNATE_NOW 1L
+#define HIBERNATE_RETRY 60 /* minutes, when "now" is refused */
+static long hibernate_secs(void) {
+    if (!board_pw4() || access(HIBERNATE, X_OK)) return 0;
+    char s[16];
+    board_read(HIBERNATE_AFTER, s, sizeof s);
+    if (!strncmp(s, "now", 3)) return HIBERNATE_NOW;
+    long m = strtol(s, 0, 10);
+    return m > 0 && m <= 1440 ? m * 60 : 0;
+}
+
+/* 1 once awake again from a hibernation, 0 if it was refused (the cable in,
+ * the battery low), with everything as it was. */
+static int hibernate(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0); dup2(null, 1); dup2(null, 2);
+        for (int fd = 3; fd < 256; fd++) close(fd);
+        setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+        execl(HIBERNATE, "hibernate", "now", (char *)0);
+        _exit(127);
+    }
+    int st;
+    return pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
 /* Seconds on a clock that keeps counting while the Kindle is suspended. */
 static long boot_secs(void) {
     struct timespec t;
@@ -429,6 +467,7 @@ static void sleep_panel(void) {
     int bt_ok = bluetooth("sleep");
     if (!bt_ok) fprintf(stderr, "sleep: Bluetooth shutdown failed; skipping suspend\n");
     int woke = !bt_ok ? (keys ? wait_for_power(-1) : 1) : awake && wait_for_power(AWAKE_SECS * 1000L);
+    int refused = 0; /* it can't hibernate now, such as with the cable in */
     while (!woke) {
         /* The cover may have reopened while drawing or syncing. */
         if (cover_event() == COVER_OPENED) break;
@@ -438,9 +477,19 @@ static void sleep_panel(void) {
          * waking straight back up. On PW4, suspend only after its Wi-Fi
          * driver has stopped, since leaving it loaded can break recovery. */
         long secs = h ? sleep_hook_interval(h) : 0;
+        /* A sleep screen that refreshes needs the clock, so it only suspends. */
+        long hib = secs > 0 ? 0 : hibernate_secs();
+        if (hib == HIBERNATE_NOW && refused) hib = HIBERNATE_RETRY * 60L;
+        if (hib) secs = hib;
         int pw4 = board_pw4(), fired = 0; /* fired: it is time to run the sleep screen again */
         int ok = !pw4 || wlan("down");
-        if (ok) {
+        if (ok && hib == HIBERNATE_NOW) {
+            battery_note("Suspend");
+            refused = !hibernate();
+            battery_note("Resume");
+            if (refused) continue;
+            wait_for_power(300); /* the press that woke it */
+        } else if (ok) {
             unsigned armed = secs > 0 ? rtc_alarm_set(secs) : 0;
             if (secs > 0 && !armed) fprintf(stderr, "sleep: no clock took a wake alarm, the sleep screen stays as it is\n");
             long t0 = BOOT_SECS();
@@ -456,6 +505,15 @@ static void sleep_panel(void) {
             /* The alarm woke us if its time has come and the power button,
              * whose press arrives a moment after the wake, wasn't pressed. */
             fired = ok && armed && slept >= secs - 2 && !wait_for_power(300);
+            if (fired && hib) {
+                battery_note("Suspend");
+                int awake_again = hibernate();
+                battery_note("Resume");
+                if (!awake_again) continue; /* asleep for as long again, then it tries once more */
+                /* The button that woke it is not a press to act on. */
+                wait_for_power(300);
+                fired = 0;
+            }
         }
         if (!ok && keys) wait_for_power(-1);
         if (pw4) wlan("up"); /* in the background: the sleep screen waits for it if it needs it */
