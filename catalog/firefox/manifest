@@ -1,0 +1,28 @@
+inkwell-app 1
+id firefox
+name Firefox
+version 1
+editions common pw4
+boards pw4
+source https://github.com/stanica/inkwell/tree/4c6c457e9d8ba4d3bbfda31157aa5f2c85d9b840
+provenance firefox: src/firefox/firefox.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); the other files as committed in src/firefox. Release firefox-1 on stanica/inkwell.
+licence MIT
+needs download Gets Firefox ESR (130 MB) from Alpine Linux's signed packages when you tap Download Firefox in the app.
+needs space Takes 360 MB of Inkwell's 1 GB system, and more as Firefox keeps pages. Needs 480 MB free to install.
+needs removal Tap Delete Firefox in the app's settings before you remove the app here, or Firefox and its logins stay.
+needs network Uses Wi-Fi for the pages you open, and for lists of trackers and revoked certificates.
+needs display Takes the screen and touch while open, and hands them back on exit.
+needs root The app runs as root, like every Inkwell app. Firefox runs as its own user in its own folder.
+file /usr/local/apps/firefox/firefox 755 8b7a21207ca5beb2bed7b101a35bfa4f6ba24ea79c14d698e4a911979afef02b https://github.com/stanica/inkwell/releases/download/firefox-1/firefox
+file /usr/local/apps/firefox/engine 755 0716527c46f37c93d70dbe2e099c7512eb13d867cb6533826af115f760ee8f1f https://github.com/stanica/inkwell/releases/download/firefox-1/engine
+file /usr/local/apps/firefox/user.js 644 58da14c7ee008456e08677b8821717723538b98e368544c4b2fae849bce772ac https://github.com/stanica/inkwell/releases/download/firefox-1/user.js
+file /usr/local/apps/firefox/window/child.sys.mjs 644 10b8b60ac8a003704f9f55d6bedd8672ece0a8fe740e8658d75989a4f7c2f2c2 https://github.com/stanica/inkwell/releases/download/firefox-1/child.sys.mjs
+file /usr/local/apps/firefox/window/ext-button.js 644 ae3b816c447d6aadb0a4b9606a2fd1f0e4816edd2822b2fd1cd53864a117fb27 https://github.com/stanica/inkwell/releases/download/firefox-1/ext-button.js
+file /usr/local/apps/firefox/window/ext-child-tabs.js 644 0937ddade87b68734e20a42aaf206d1081f38b249b5ab0ca7bdd3697449289d3 https://github.com/stanica/inkwell/releases/download/firefox-1/ext-child-tabs.js
+file /usr/local/apps/firefox/window/ext-child.js 644 d1dbf13335425fee529f52b5281beb81306c6fa2d236857d7ddf406a0d4747c0 https://github.com/stanica/inkwell/releases/download/firefox-1/ext-child.js
+file /usr/local/apps/firefox/window/ext-modules.json 644 9324377bff148f04a27fb294e14c883532c31874bf6f7f3d9bf5badcb3c199d8 https://github.com/stanica/inkwell/releases/download/firefox-1/ext-modules.json
+file /usr/local/apps/firefox/window/ext-parent.js 644 f81f648ceb4a59ab395754e9027e45f0b0ae8a9ee9cf74e8754dacb093d8323d https://github.com/stanica/inkwell/releases/download/firefox-1/ext-parent.js
+file /usr/local/apps/firefox/window/ext-tabs.js 644 2015a992e2f2e8e11ae3de3d45666ceab34d4f6e19cbcedb723c4f82bb0176f7 https://github.com/stanica/inkwell/releases/download/firefox-1/ext-tabs.js
+file /usr/local/apps/firefox/window/main.js 644 74f76490778fdf4bc36725265d5426e36501ea616016330b8fa8a6ece2e5fc5f https://github.com/stanica/inkwell/releases/download/firefox-1/main.js
+file /usr/local/apps/firefox/window/main.xhtml 644 abdd7655fd2c9488f70cf8a19c0987f1c91acbb71cf27c618622ece712187bac https://github.com/stanica/inkwell/releases/download/firefox-1/main.xhtml
+home Firefox|globe|/usr/local/apps/firefox/firefox
