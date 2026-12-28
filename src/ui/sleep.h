@@ -386,7 +386,7 @@ static int sleep_hook_run(const sleep_hook *h, const char *event, long timeout_m
     }
 }
 
-/* Hibernation: a PW4 can save memory to flash and cut the power, as Amazon's
+/* Hibernation, in the PW4 edition only: a PW4 can save memory to flash and cut the power, as Amazon's
  * software does after an hour asleep. Waking takes the boot loader some
  * seconds instead of one. linux/hibernate-after, which Settings writes, holds
  * the minutes asleep before it, "now" to do it as soon as it sleeps, or 0 for
@@ -400,12 +400,23 @@ static int sleep_hook_run(const sleep_hook *h, const char *event, long timeout_m
 #define HIBERNATE_NOW 1L
 #define HIBERNATE_RETRY 60 /* minutes, when "now" is refused */
 static long hibernate_secs(void) {
-    if (!board_pw4() || access(HIBERNATE, X_OK)) return 0;
+    if (!pw4_edition() || access(HIBERNATE, X_OK)) return 0;
     char s[16];
     board_read(HIBERNATE_AFTER, s, sizeof s);
     if (!strncmp(s, "now", 3)) return HIBERNATE_NOW;
     long m = strtol(s, 0, 10);
     return m > 0 && m <= 1440 ? m * 60 : 0;
+}
+
+#ifndef CHARGER_ONLINE
+#define CHARGER_ONLINE "/sys/class/power_supply/bd71827_ac/online"
+#endif
+/* Is it about to hibernate, rather than sleep? Not with the cable in or a
+ * sleep screen that refreshes. */
+static int hibernates_now(const sleep_hook *h) {
+    char cable[4];
+    board_read(CHARGER_ONLINE, cable, sizeof cable);
+    return hibernate_secs() == HIBERNATE_NOW && cable[0] != '1' && !(h && sleep_hook_interval(h) > 0);
 }
 
 /* 1 once awake again from a hibernation, 0 if it was refused (the cable in,
@@ -439,8 +450,9 @@ static long boot_secs(void) {
  * screen again and suspends straight after, with this function still
  * running. */
 static void sleep_panel(void) {
-    int awake = stay_awake(), keys = keyfd >= 0 || keyfd2 >= 0;
     sleep_hook hv, *h = sleep_hook_load(&hv) ? &hv : 0;
+    /* Hibernating as soon as it sleeps comes before keeping SSH on. */
+    int awake = stay_awake() && !hibernates_now(h), keys = keyfd >= 0 || keyfd2 >= 0;
     int light = -1;
     FILE *f = fopen(SLEEP_LIGHT, "r");
     if (f) { if (fscanf(f, "%d", &light) != 1) light = -1; fclose(f); }

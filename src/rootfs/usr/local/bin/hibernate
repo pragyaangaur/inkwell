@@ -2,38 +2,129 @@
 # hibernate: saves memory to flash and cuts the power, like Amazon's
 # /usr/sbin/snapshot does, but without the Amazon services that script talks
 # to. The sleep screen runs it when Settings says so, with Wi-Fi already down
-# and nothing drawing. PW4 only, with its falcon driver. The boot loader puts
-# memory back when the power button is pressed, and this script carries on
-# where it stopped.
-# mmcblk1p6 tells the boot loader what to restore the screen with:
-#   sector 0   a list of name=value lines, written last, erased on waking
+# and nothing drawing. The boot loader puts memory back when the power button
+# is pressed, and this script carries on where it stopped.
+#
+# The kernel's falcon driver writes memory to the "snapshot" partition. This
+# script writes only "miscdata", which tells the boot loader what to restore
+# the screen with, in the layout Amazon's script uses:
+#   sector 0   the header, a list of name=value lines. Empty (zeros) except
+#              while hibernated: Amazon's script clears it on waking too
 #   sector 8+  the panel's waveform and the EPDC's working buffer
-# Usage: hibernate check   prepares everything in /tmp and writes nothing
-#        hibernate now     hibernates; 0 once awake again, 1 if it didn't
-MISC=/dev/mmcblk1p6
-WFM=/dev/mmcblk1p2
+#
+# What keeps a power cut harmless: the header goes in last, after the rest was
+# read back and after the driver has thrown away its last memory image. A copy
+# of the header is kept in $MINE first, so one left behind can be told from
+# Amazon's: ours is cleared at the next boot, any other is never touched.
+#
+# Usage: hibernate supported  0 if this Kindle can, or says why not
+#        hibernate check      prepares everything in /tmp and writes nothing
+#        hibernate now        hibernates; 0 once awake again, 1 if it didn't,
+#                             with everything back as it was
+#        hibernate clear      at boot: clears a header of ours left behind
+FIRMWARE="5.12.4" # the stock versions this was tested with, spaces between
+DISK=mmcblk1
+MISC=/dev/${DISK}p6
+WFM=/dev/${DISK}p2
 WB=/proc/eink/waveform/working_buffer
 WB_SIZE=3104512 # 1448 lines of 1072 pixels, 2 bytes each
+HEADER=4096     # sectors 0 to 7
 LOG=/var/log/own.log
+MINE=/var/lib/hibernate/header
 T=/tmp/hibernate
 CONF=$T/config
 GOV=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+CONSOLE=/sys/module/printk/parameters/console_suspend
+BAT=/sys/class/power_supply
 
 log() { echo "$(date '+%F %T') hibernate: $*" | tee -a $LOG; }
-die() { log "refused: $*"; echo ondemand > $GOV; cleanup; exit 1; }
-cleanup() { umount $T/wfm 2>/dev/null; rm -rf $T; }
+die() { log "refused: $*"; exit 1; }
 size() { stat -c %s "$1"; }
 
-case "$1" in check | now) ;; *) echo "usage: hibernate check|now" >&2; exit 2 ;; esac
-tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null | grep -q imx6sll || { echo "PW4 only" >&2; exit 1; }
-[ -e /sys/devices/platform/falconblk/uevent ] && [ -w /proc/falcon/snap ] || die "no falcon driver"
-[ "$(blockdev --getsize64 $MISC)" = 16777216 ] || die "$MISC is not the partition expected"
-[ "$(cat /sys/class/power_supply/bd71827_bat/capacity)" -ge 10 ] || die "battery below 10%"
-[ "$1" = check ] || [ "$(cat /sys/class/power_supply/bd71827_ac/online)" = 0 ] || die "the cable is in"
+# ---- is this the Kindle it was written for -----------------------------------
 
-[ "$1" = check ] || ! lsmod | grep -q '^bcmdhd ' || die "Wi-Fi is on"
+# number name start size, as in the PW4's partition table
+partition() {
+    p=/sys/class/block/${DISK}p$1
+    [ "$(cat $p/partition 2>/dev/null) $(cat $p/start 2>/dev/null) $(cat $p/size 2>/dev/null)" = "$1 $3 $4" ] &&
+        grep -qx "PARTNAME=$2" $p/uevent
+}
+unsupported() { # why not, or nothing
+    [ -f /etc/own/pw4-release ] || { echo "only in the PW4 edition"; return; }
+    tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'amzn,imx6sll-rex' &&
+        grep -q ':1072x1448p' /sys/class/graphics/fb0/modes || { echo "not a Paperwhite 4"; return; }
+    fw=$(sed -n '1s/^Kindle \([0-9.]*\).*/\1/p' /proc/1/root/etc/prettyversion.txt 2>/dev/null)
+    case " $FIRMWARE " in *" ${fw:-unknown} "*) ;; *) echo "not tested with firmware ${fw:-unknown}"; return ;; esac
+    partition 2 wfm 34816 8192 && partition 6 miscdata 49152 32768 && partition 7 snapshot 81920 524288 ||
+        { echo "not the partitions expected"; return; }
+    [ -b $MISC ] && ! grep -qE "^/dev/${DISK}p[67][[:space:]]" /proc/mounts /proc/swaps || { echo "$MISC is in use"; return; }
+    [ -e /sys/devices/platform/falconblk/uevent ] && [ -w /proc/falcon/snap ] && [ -w /proc/falcon/invalidate ] ||
+        echo "no falcon driver"
+}
 
-cleanup; mkdir -p $T/wfm; : > $CONF
+# ---- the header --------------------------------------------------------------
+
+flash() { blockdev --flushbufs $MISC; } # so reading back reads the flash
+header() { dd if=$MISC bs=$HEADER count=1 2>/dev/null; }
+empty() { flash; [ "$(header | tr -d '\0' | wc -c)" = 0 ] && [ "$(header | wc -c)" = $HEADER ]; }
+erase() {
+    for try in 1 2 3; do
+        dd if=/dev/zero of=$MISC bs=$HEADER count=1 conv=notrunc,fsync 2>/dev/null && empty && { rm -f $MINE; return 0; }
+    done
+    log "can't clear the header in $MISC"
+    return 1
+}
+# Clears a header this script left. 1 if there is one it didn't write.
+clear_ours() {
+    empty && { rm -f $MINE; return 0; }
+    [ -s $MINE ] && header | cmp -s - $MINE && { log "clearing the header of an interrupted hibernation"; erase; return; }
+    return 1
+}
+# file sector: writes it to $MISC, and reads it back
+put() {
+    dd if="$1" of=$MISC bs=512 seek="$2" conv=notrunc,fsync 2>/dev/null && flash &&
+        dd if=$MISC bs=512 skip="$2" count=$(($(size "$1") / 512 + 1)) 2>/dev/null | head -c "$(size "$1")" | cmp -s - "$1"
+}
+
+case "$1" in
+supported) why=$(unsupported); [ -z "$why" ] || { echo "$why"; exit 1; }; exit 0 ;;
+clear)
+    [ -e $MINE ] || exit 0
+    [ -z "$(unsupported)" ] || exit 1
+    clear_ours || die "$MISC holds a header that isn't ours"
+    exit 0
+    ;;
+check | now) ;;
+*) echo "usage: hibernate supported|check|now|clear" >&2; exit 2 ;;
+esac
+
+why=$(unsupported)
+[ -z "$why" ] || die "$why"
+[ "$(cat $BAT/bd71827_bat/capacity)" -ge 10 ] || die "battery below 10%"
+if [ "$1" = now ]; then
+    [ "$(cat $BAT/bd71827_ac/online)" = 0 ] || die "the cable is in"
+    ! lsmod | grep -q '^bcmdhd ' || die "Wi-Fi is on"
+    clear_ours || die "$MISC holds a header that isn't ours"
+else
+    empty || die "$MISC holds a header"
+fi
+
+# ---- from here on, whatever happens is undone on the way out -------------------
+
+governor= console= wrote=
+undo() {
+    trap '' HUP INT TERM
+    [ -z "$wrote" ] || erase
+    [ -z "$console" ] || echo "$console" > $CONSOLE
+    [ -z "$governor" ] || echo "$governor" > $GOV
+    umount $T/wfm 2>/dev/null
+    rm -rf $T
+}
+trap undo EXIT
+trap 'log "stopped"; exit 1' HUP INT TERM
+
+umount $T/wfm 2>/dev/null
+rm -rf $T; mkdir -p $T/wfm; : > $CONF
 next=8
 add() { # name file: where the file will go in $MISC
     echo "$1_size=$(size "$2")" >> $CONF
@@ -49,45 +140,48 @@ case "$w" in *.gz) cp "$w" $T/waveform ;; *) gzip -9 -c "$w" > $T/waveform ;; es
 umount $T/wfm
 gzip -t < $T/waveform || die "bad waveform copy"
 
-[ "$1" = check ] || echo performance > $GOV
-back() { echo ondemand > $GOV; cleanup; }
+if [ "$1" = now ]; then
+    governor=$(cat $GOV)
+    echo performance > $GOV
+fi
 # The driver hands the buffer out 2 KB a read and keeps its place between
 # opens: only a read that finds the end starts it over. So read to the end
 # first, then copy it twice. The copies differ if it was out of step.
 copy() { dd if=$WB of="$1" bs=2048 count=1600 2>/dev/null; }
 steady() { copy /dev/null; copy $T/buffer; copy $T/again; [ "$(size $T/buffer)" = $WB_SIZE ] && cmp -s $T/buffer $T/again; }
 # The sleep screen may still be settling on the panel.
-steady || { sleep 1; steady; } || { sleep 2; steady; } || {
-    log "refused: no steady copy of the screen's working buffer"
-    back; exit 1
-}
+steady || { sleep 1; steady; } || { sleep 2; steady; } || die "no steady copy of the screen's working buffer"
 rm $T/again
 add waveform $T/waveform
 add working_buffer $T/buffer
 echo "working_buffer_addr=$(cat /proc/eink/waveform/working_buffer_addr)" >> $CONF
 echo type=1 >> $CONF
-if [ "$1" = check ]; then cat $CONF; ls -l $T; cleanup; exit 0; fi
+if [ "$1" = check ]; then cat $CONF; ls -l $T; exit 0; fi
 
-erase() { dd if=/dev/zero of=$MISC bs=512 count=9 conv=fsync 2>/dev/null; }
-erase || { log "can't write $MISC"; back; exit 1; }
-dd if=$T/waveform of=$MISC bs=512 seek=$waveform_at conv=fsync 2>/dev/null &&
-    dd if=$T/buffer of=$MISC bs=512 seek=$working_buffer_at conv=fsync 2>/dev/null &&
-    dd if=$CONF of=$MISC bs=512 conv=fsync 2>/dev/null || { erase; log "can't write $MISC"; back; exit 1; }
+put $T/waveform $waveform_at && put $T/buffer $working_buffer_at || die "can't write $MISC"
 rm -f $T/waveform $T/buffer
-log "hibernating at $(cat /sys/class/power_supply/bd71827_bat/capacity)%"
+# The last image, from an earlier hibernation, must never come back: the files
+# on flash have changed since.
+echo 1 > /proc/falcon/invalidate || die "the driver kept its last image"
+# The header with zeros to its end, kept before it is written.
+mkdir -p ${MINE%/*}
+{ cat $CONF; head -c $HEADER /dev/zero; } | head -c $HEADER > $MINE.new && mv $MINE.new $MINE && sync && [ "$(size $MINE)" = $HEADER ] ||
+    die "can't keep a copy of the header"
+wrote=1
+put $MINE 0 || die "can't write the header to $MISC"
+
+log "hibernating at $(cat $BAT/bd71827_bat/capacity)%"
 sync; echo 3 > /proc/sys/vm/drop_caches
-console=$(cat /sys/module/printk/parameters/console_suspend)
-echo N > /sys/module/printk/parameters/console_suspend
+console=$(cat $CONSOLE)
+echo N > $CONSOLE
 echo 1 > /proc/falcon/idleload
 t0=$(cut -d. -f1 /proc/uptime)
 echo 0h > /proc/falcon/snap; rc=$?
 # Power is cut in there. From here on the Kindle is awake again.
-erase
+erase; wrote=
 hwclock -s -u
-echo "$console" > /sys/module/printk/parameters/console_suspend
 s=$(cat /proc/falcon/boot_status)
-log "awake: status $s, write $rc, uptime $t0 -> $(cut -d. -f1 /proc/uptime), $(cat /sys/class/power_supply/bd71827_bat/capacity)%"
-back
+log "awake: status $s, write $rc, uptime $t0 -> $(cut -d. -f1 /proc/uptime), $(cat $BAT/bd71827_bat/capacity)%"
 # "boot" when the boot loader put memory back, "snap" and the rest when the
 # power was never cut.
 [ "$s" = boot ]

@@ -21,7 +21,12 @@ static void read_str(const char *path, char *out, int n) {
     if (f) { if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0; fclose(f); }
 }
 
-static int can_hibernate(void) { return board_pw4() && access(HIBERNATE, X_OK) == 0; }
+/* Asks once: the script knows the Kindles and firmware it was tested with. */
+static int can_hibernate(void) {
+    static int can = -1;
+    if (can < 0) can = pw4_edition() && access(HIBERNATE, X_OK) == 0 && system(HIBERNATE " supported >/dev/null 2>&1") == 0;
+    return can;
+}
 
 static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn, hibernate_btn;
 
@@ -401,6 +406,10 @@ static void hibernate_draw(void) {
     }
     text(&f_ui, 30, MARGIN, 880, "It never hibernates while it charges, or with a sleep", 0x40);
     text(&f_ui, 30, MARGIN, 925, "screen that updates while asleep.", 0x40);
+    if (stay_awake() && now > HIBERNATE_NOW) {
+        text(&f_ui, 30, MARGIN, 995, "SSH is set to stay on while asleep, for 2 hours. The time", 0x40);
+        text(&f_ui, 30, MARGIN, 1040, "until it hibernates starts after that.", 0x40);
+    }
     flip();
 }
 

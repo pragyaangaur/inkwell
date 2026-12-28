@@ -387,6 +387,7 @@ static void sleep_screen(const char *dir) {
     unlink(sleep_conf);
     snprintf(hibernate_bin, sizeof hibernate_bin, "%s/hibernate", dir);
     snprintf(hibernate_after, sizeof hibernate_after, "%s/hibernate-after", dir);
+    snprintf(charger, sizeof charger, "%s/online", dir);
     snprintf(hib_ran, sizeof hib_ran, "%s/hib.ran", dir);
     snprintf(hib_exit, sizeof hib_exit, "%s/hib.exit", dir);
     snprintf(body, sizeof body, "#!/bin/sh\necho \"$1\" >> '%s'\nexit \"$(cat '%s')\"\n", hib_ran, hib_exit);
@@ -430,12 +431,35 @@ static void sleep_screen(const char *dir) {
     get(hib_ran, hib, sizeof hib);
     get(power_state, state, sizeof state);
     check(!strcmp(hib, "now\n") && !strcmp(state, "mem\n") && !strcmp(alarm_seen[0], "+3600\n"), "refused, it suspends and tries again in an hour");
+
+    /* SSH kept on while asleep: "now" comes first, where it can hibernate. */
+    put(wifi_flag, "");
+    put(awake_flag, "");
+    put(hib_ran, "");
+    put(hib_exit, "0\n");
+    double up = sleep_once(log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    check(!strcmp(hib, "now\n") && up < AWAKE_SECS, "set to now, it hibernates at once though SSH is to stay on");
+    put(hib_ran, "");
+    put(charger, "1\n");
+    up = sleep_once(log, sizeof log);
+    check(up >= AWAKE_SECS, "with the cable in, SSH stays on");
+    put(charger, "0\n");
+    put(hibernate_after, "30\n");
+    up = sleep_once(log, sizeof log);
+    check(up >= AWAKE_SECS, "and with a time set");
+    unlink(charger);
+    unlink(awake_flag);
+    unlink(wifi_flag);
     put(hibernate_after, "0\n");
     check(hibernate_secs() == 0, "0 minutes: never");
     put(hibernate_after, "60\n");
     board_is_pw4 = 0;
     check(hibernate_secs() == 0, "nor on a PW3");
     board_is_pw4 = 1;
+    pw4_release = 0;
+    check(hibernate_secs() == 0, "nor in the common edition");
+    pw4_release = 1;
     put(sleep_conf, conf_was);
     put(alarm_file, "");
     put(hibernate_after, "0\n");

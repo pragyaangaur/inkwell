@@ -1,0 +1,195 @@
+#!/bin/sh
+# Runs hibernate with its paths moved into a scratch directory, a file in
+# place of the miscdata partition and stubs for the driver, and checks what it
+# writes there, that it only runs on the Kindle it was written for, that it
+# never touches a header it didn't write, that every failed step puts the
+# header, the governor and the console setting back, and that after a power
+# cut at any step the boot loader finds either no header or a whole one with
+# the old memory image gone, and the next boot clears it.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+W=$(mktemp -d)
+[ -n "$W" ] && [ -d "$W" ] || exit 1
+trap 'rm -rf "${W:?}"' EXIT HUP INT TERM
+mkdir "$W/bin"
+sed -e "s@/proc/@$W/proc/@g" -e "s@\\([^c]\\)/sys/@\\1$W/sys/@g" -e "s@/dev/\\\${DISK}@$W/dev/\${DISK}@g" \
+    -e "s@/dev/zero@$W/dev/zero@g" -e "s@/etc/own/@$W/etc/own/@" -e "s@/var/@$W/var/@g" -e "s@^T=.*@T=$W/tmp@" \
+    -e "s@\\[ -b \\\$MISC \\]@[ -f \$MISC ]@" "$ROOT/src/rootfs/usr/local/bin/hibernate" > "$W/hibernate"
+# /proc/sys moved with /proc.
+if sed -e 's/#.*//' -e "s@$W[^ ]*@@g" -e 's@/dev/null@@g' "$W/hibernate" | grep -E '/(proc|sys|var|etc|dev)/'; then
+    echo "hibernate: a path was not moved" >&2; exit 1
+fi
+MISC=$W/dev/mmcblk1p6 GOV=$W/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+CONSOLE=$W/sys/module/printk/parameters/console_suspend
+
+# Every program that changes something goes through this. FAIL_ON holds
+# patterns, split by ";", for calls that fail, and CUT_AT=n cuts the power
+# just before the nth call, once half of what a dd would write is written.
+cat > "$W/bin/fault" <<EOF
+#!/bin/sh
+name=\${0##*/}
+call="\$name \$*"
+real=\$(PATH=\$REAL_PATH command -v "\$name") || real=:
+if [ -n "\${CUT_AT:-}" ]; then
+    n=\$((\$(cat "$W/count" 2>/dev/null || echo 0) + 1))
+    echo "\$n" > "$W/count"
+    if [ "\$n" = "\$CUT_AT" ]; then
+        case "\$call" in dd*of="$MISC"*seek=*)
+            for a; do case \$a in if=*) in=\${a#if=} ;; seek=*) at=\${a#seek=} ;; esac; done
+            head -c \$((\$(stat -c %s "\$in") / 2)) "\$in" > "$W/half"
+            PATH=\$REAL_PATH dd if="$W/half" of="$MISC" bs=512 seek="\$at" conv=notrunc 2>/dev/null ;;
+        esac
+        kill -9 "\$(cat "$W/victim")"
+        exit 1
+    fi
+fi
+set -f
+IFS=';'
+for p in \${FAIL_ON:-}; do case "\$call" in \$p) exit 1 ;; esac; done
+unset IFS
+case "\$name" in
+blockdev | sync | hwclock) exit 0 ;;
+lsmod) cat "$W/modules"; exit 0 ;;
+mount) mkdir -p "$W/tmp/wfm/waveform_to_use"; cp "$W/panel.wrf" "$W/tmp/wfm/waveform_to_use/panel.wrf"; exit 0 ;;
+umount) rm -rf "$W/tmp/wfm/waveform_to_use"; exit 0 ;;
+esac
+exec "\$real" "\$@"
+EOF
+chmod +x "$W/bin/fault"
+for c in dd blockdev sync mount umount mv hwclock lsmod gzip; do ln -s fault "$W/bin/$c"; done
+REAL_PATH=$PATH
+export REAL_PATH
+
+head -c 3104512 /dev/urandom > "$W/working_buffer"
+head -c 60000 /dev/urandom > "$W/panel.wrf"
+head -c 16777216 /dev/urandom > "$W/misc.old"
+dd if=/dev/zero of="$W/misc.old" bs=512 count=9 conv=notrunc 2>/dev/null
+touch "$W/modules"
+fresh() { # a Kindle that can hibernate, with an old memory image
+    for d in proc sys dev etc var tmp found count; do rm -rf "${W:?}/$d"; done
+    mkdir -p "$W/proc/falcon" "$W/proc/device-tree" "$W/proc/eink/waveform" "$W/proc/1/root/etc" "$W/proc/sys/vm" "$W/dev" \
+        "$W/etc/own" "$W/var/log" "${GOV%/*}" "${CONSOLE%/*}" "$W/sys/class/graphics/fb0" "$W/sys/devices/platform/falconblk" \
+        "$W/sys/class/power_supply/bd71827_bat" "$W/sys/class/power_supply/bd71827_ac"
+    printf 'amzn,imx6sll-rex\0fsl,imx6sll\0' > "$W/proc/device-tree/compatible"
+    echo 'U:1072x1448p-0' > "$W/sys/class/graphics/fb0/modes"
+    echo 'Kindle 5.12.4 (~~otaVersion~~)' > "$W/proc/1/root/etc/prettyversion.txt"
+    for n in "2 wfm 34816 8192" "6 miscdata 49152 32768" "7 snapshot 81920 524288"; do
+        set -- $n
+        p=$W/sys/class/block/mmcblk1p$1
+        mkdir -p "$p"
+        echo "$1" > "$p/partition"; echo "$3" > "$p/start"; echo "$4" > "$p/size"
+        printf 'DEVNAME=mmcblk1p%s\nPARTN=%s\nPARTNAME=%s\n' "$1" "$1" "$2" > "$p/uevent"
+    done
+    touch "$W/etc/own/pw4-release" "$W/proc/mounts" "$W/proc/swaps" "$W/sys/devices/platform/falconblk/uevent"
+    echo old > "$W/proc/falcon/invalidate"; echo none > "$W/proc/falcon/snap"; echo boot > "$W/proc/falcon/boot_status"
+    ln -s "$W/working_buffer" "$W/proc/eink/waveform/working_buffer"
+    echo 9b300000 > "$W/proc/eink/waveform/working_buffer_addr"
+    echo 100.5 9 > "$W/proc/uptime"
+    echo 80 > "$W/sys/class/power_supply/bd71827_bat/capacity"; echo 0 > "$W/sys/class/power_supply/bd71827_ac/online"
+    echo interactive > "$GOV"; echo Y > "$CONSOLE"
+    cp "$W/misc.old" "$MISC"
+    ln -s /dev/zero "$W/dev/zero"
+}
+fail() { echo "hibernate: $1" >&2; cat "$W/var/log/own.log" "$W/out" >&2 2>/dev/null; exit 1; }
+hib() { PATH="$W/bin:$REAL_PATH" sh -c 'echo $$ > "$1"; shift; exec sh "$@"' sh "$W/victim" "$W/hibernate" "$@" > "$W/out" 2>&1; }
+header_empty() { [ "$(head -c 4096 "$MISC" | tr -d '\0' | wc -c)" = 0 ]; }
+restored() {
+    [ "$(cat "$GOV")" = interactive ] || fail "$1: the governor was not put back"
+    [ "$(cat "$CONSOLE")" = Y ] || fail "$1: the console setting was not put back"
+    [ ! -e "$W/tmp" ] || fail "$1: left files behind"
+}
+refuses() { # why [what the partition holds]: "now" must refuse, and write nothing
+    if hib now; then fail "ran although: $1"; fi
+    cmp -s "$MISC" "${2:-$W/misc.old}" || fail "wrote to the partition although: $1"
+    [ "$(cat "$W/proc/falcon/snap")" = none ] || fail "took an image although: $1"
+    restored "$1"
+}
+value() { sed -n "s/^$1=//p" "$W/header"; }
+buffer_whole() { # file
+    dd if="$1" bs=512 skip="$(value working_buffer_offset)" 2>/dev/null | head -c 3104512 | cmp -s - "$W/working_buffer"
+}
+
+# Hibernates and wakes. A copy of the partition as the image is taken is what
+# the boot loader would find.
+fresh
+hib supported || fail "not supported on the Kindle it is for"
+hib check || fail "check failed"
+cmp -s "$MISC" "$W/misc.old" || fail "check wrote to the partition"
+restored check
+cp "$W/hibernate" "$W/plain"
+sed "s@^echo 0h > @cp $MISC $W/found; echo 0h > @" "$W/plain" > "$W/hibernate"
+hib now || fail "didn't hibernate"
+cp "$W/plain" "$W/hibernate"
+[ "$(cat "$W/proc/falcon/snap")" = 0h ] && [ "$(cat "$W/proc/falcon/invalidate")" = 1 ] || fail "wrong orders to the driver"
+head -c 4096 "$W/found" | tr -d '\0' > "$W/header"
+[ "$(value type)" = 1 ] && [ "$(value working_buffer_addr)" = 9b300000 ] && [ "$(value working_buffer_size)" = 3104512 ] || fail "wrong header"
+buffer_whole "$W/found" || fail "wrong working buffer"
+dd if="$W/found" bs=512 skip="$(value waveform_offset)" 2>/dev/null | head -c "$(value waveform_size)" | gzip -dc | cmp -s - "$W/panel.wrf" ||
+    fail "wrong waveform"
+header_empty && [ ! -e "$W/var/lib/hibernate/header" ] || fail "waking didn't clear the header"
+[ "$(tail -c 12000000 "$MISC" | cksum)" = "$(tail -c 12000000 "$W/misc.old" | cksum)" ] || fail "wrote past the end of its data"
+restored waking
+
+# Not the edition, Kindle, firmware or partitions it was tested with.
+fresh; rm "$W/etc/own/pw4-release"; refuses "the common edition"
+if hib supported; then fail "offered in the common edition"; fi
+fresh; printf 'amzn,imx7d-zelda\0' > "$W/proc/device-tree/compatible"; refuses "another Kindle"
+fresh; echo 'U:600x800p-0' > "$W/sys/class/graphics/fb0/modes"; refuses "another panel"
+fresh; echo 'Kindle 5.18.1 (1)' > "$W/proc/1/root/etc/prettyversion.txt"; refuses "untested firmware"
+fresh; rm "$W/proc/1/root/etc/prettyversion.txt"; refuses "unknown firmware"
+fresh; echo PARTNAME=keys > "$W/sys/class/block/mmcblk1p6/uevent"; refuses "another partition name"
+fresh; echo 49153 > "$W/sys/class/block/mmcblk1p6/start"; refuses "another partition start"
+fresh; echo 65536 > "$W/sys/class/block/mmcblk1p7/size"; refuses "another snapshot partition"
+fresh; echo "$MISC /x ext3 rw 0 0" > "$W/proc/mounts"; refuses "the partition is mounted"
+fresh; rm "$W/proc/falcon/invalidate"; refuses "no way to drop the old image"
+fresh; echo 9 > "$W/sys/class/power_supply/bd71827_bat/capacity"; refuses "a low battery"
+fresh; echo 1 > "$W/sys/class/power_supply/bd71827_ac/online"; refuses "the cable is in"
+fresh; echo "bcmdhd 1 0" > "$W/modules"; refuses "Wi-Fi is on"; : > "$W/modules"
+
+# A header from Amazon's software: never touched, at a boot either.
+fresh
+printf 'splash_size=5\ntype=1\n' | dd of="$MISC" conv=notrunc 2>/dev/null
+cp "$MISC" "$W/stock"
+refuses "a stock snapshot" "$W/stock"
+hib clear || fail "a boot with a stock snapshot failed"
+mkdir -p "$W/var/lib/hibernate"
+head -c 4096 "$W/working_buffer" > "$W/var/lib/hibernate/header"
+if hib clear; then fail "took a stock snapshot for its own"; fi
+cmp -s "$MISC" "$W/stock" || fail "a boot touched a stock snapshot"
+
+# Each step failing: the drive that holds the waveform, each write, reading
+# the header back once it is there, and the copy of the header.
+failed=0
+for f in 'mount *' 'gzip *' "dd*of=$MISC*seek=8 *" "dd*of=$MISC*seek=1*" "dd*of=$MISC*seek=0 *" "dd*if=$MISC*skip=0 *" 'mv *' 'sync *'; do
+    fresh
+    if FAIL_ON=$f hib now; then fail "carried on after a failed $f"; fi
+    [ "$(cat "$W/proc/falcon/snap")" = none ] || fail "took an image after a failed $f"
+    header_empty || fail "left a header after a failed $f"
+    restored "a failed $f"
+    failed=$((failed + 1))
+done
+fresh
+echo snap > "$W/proc/falcon/boot_status"
+if hib now; then fail "took a hibernation that never cut the power for one"; fi
+header_empty || fail "left a header after a failed hibernation"
+restored "a failed hibernation"
+
+# The power cut before each step, and half way through each write.
+cut=1 left=0
+while :; do
+    fresh
+    if CUT_AT=$cut hib now; then break; fi
+    if ! header_empty; then
+        head -c 4096 "$MISC" | tr -d '\0' > "$W/header"
+        [ "$(cat "$W/proc/falcon/invalidate")" = 1 ] || fail "cut $cut: a header with the old image still there"
+        buffer_whole "$MISC" || fail "cut $cut: a header without the rest"
+        left=$((left + 1))
+    fi
+    rm -rf "${W:?}/tmp" # as a boot does
+    hib clear || fail "cut $cut: the next boot couldn't clear up"
+    header_empty || fail "cut $cut: the next boot left the header"
+    cut=$((cut + 1))
+    [ $cut -lt 100 ] || fail "never finished"
+done
+[ $cut -gt 15 ] && [ $left -gt 0 ] || fail "the power cuts missed the header ($cut, $left)"
+echo "hibernate: writes and restores, $failed failed steps and $((cut - 1)) power cuts ($left with a header): ok"
