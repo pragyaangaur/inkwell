@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Print up to 24 tab-separated papers for the arXiv app."""
+import fcntl
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from http.client import HTTPException
+
+LIMIT = 24
+API = "https://export.arxiv.org/api/query?"
+TRENDING = f"https://huggingface.co/api/daily_papers?sort=trending&limit={LIMIT}"
+CACHE = Path("/root/.cache/inkwell-arxiv")
+ATOM = "{http://www.w3.org/2005/Atom}"
+ID = re.compile(r"(?:[0-9]{4}\.[0-9]{4,5}|[a-zA-Z][a-zA-Z.-]*/[0-9]{7})(?:v[0-9]+)?")
+
+
+def download(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Inkwell arXiv reader (github.com/pragyaangaur/inkwell)"})
+    with urllib.request.urlopen(req, timeout=12) as response:
+        data = response.read(2**20 + 1)
+    if len(data) > 2**20:
+        raise ValueError("Response too large")
+    return data
+
+
+def row(ident, title, authors, date, summary):
+    def clean(value, size):
+        return " ".join(value.split()).encode()[:size].decode(errors="ignore")
+
+    if not ID.fullmatch(ident) or len(ident) >= 64 or not title.strip():
+        raise ValueError("Invalid paper")
+    names = ", ".join(authors[:6])
+    if len(authors) > 6:
+        names += f" and {len(authors) - 6} more"
+    return "\t".join((ident, clean(title, 399), clean(names, 399), clean(date, 10), clean(summary, 5999)))
+
+
+def trending(data):
+    rows = []
+    for item in json.loads(data)[:LIMIT]:
+        paper = item["paper"]
+        ident = paper["id"]
+        if ID.fullmatch(ident):
+            rows.append(row(ident, paper["title"], [a["name"] for a in paper["authors"]],
+                            paper["publishedAt"], paper["summary"]))
+    if not rows:
+        raise ValueError("Empty ranking")
+    return rows
+
+
+def ranked():
+    # Only the public ranking is cached. No searches or saved IDs go to Hugging Face.
+    path = CACHE / "trending"
+    try:
+        recent = 0 <= time.time() - path.stat().st_mtime < 6 * 3600
+        cached = trending(path.read_bytes())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        cached = None
+    if cached and recent:
+        return cached, 0
+    try:
+        data = download(TRENDING)
+        rows = trending(data)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        if cached:
+            return cached, 2
+        raise
+    tmp = path.with_suffix(".new")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return rows, 0
+
+
+def query(mode, value):
+    if mode == "id" and ID.fullmatch(value):
+        return {"id_list": value}
+    if mode == "subject":
+        return {"search_query": "cat:" + value, "sortBy": "submittedDate"}
+    if mode == "search" and value.strip():
+        return {"search_query": " AND ".join("all:" + word for word in value.split()), "sortBy": "relevance"}
+    raise ValueError("Invalid query")
+
+
+def papers(data, requested=None):
+    feed = ET.fromstring(data)
+    if feed.tag != ATOM + "feed":
+        raise ValueError("Invalid feed")
+    rows = []
+    for entry in feed.findall(ATOM + "entry")[:LIMIT]:
+        url = entry.findtext(ATOM + "id", "")
+        ident = url.partition("/abs/")[2]
+        if not ID.fullmatch(ident):
+            raise ValueError("Invalid arXiv response")
+        # The existing offline index distinguishes explicit versions. A
+        # general search, like a versionless lookup, links to the latest PDF.
+        ident = requested or re.sub(r"v[0-9]+$", "", ident)
+        rows.append(row(ident, entry.findtext(ATOM + "title", ""),
+                        [a.findtext(ATOM + "name", "") for a in entry.findall(ATOM + "author")],
+                        entry.findtext(ATOM + "published", ""), entry.findtext(ATOM + "summary", "")))
+    return rows
+
+
+def fetch(mode, value):
+    CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if mode == "trending":
+        return ranked()
+    params = query(mode, value)
+    url = API + urllib.parse.urlencode(dict(params, max_results=LIMIT, sortOrder="descending"))
+    # arXiv requests one connection and at least three seconds between calls,
+    # even when leaving the list and starting a new search.
+    with (CACHE / "last-query").open("a+") as stamp:
+        fcntl.flock(stamp, fcntl.LOCK_EX)
+        stamp.seek(0)
+        last = float(stamp.read() or 0)
+        time.sleep(max(0, min(3, last + 3 - time.time())))
+        stamp.truncate(0)
+        stamp.write(str(time.time()))
+        stamp.flush()
+        return papers(download(url), params.get("id_list")), 0
+
+
+if __name__ == "__main__":
+    rows, status = fetch(*sys.argv[1:])
+    for line in rows:
+        print(line)
+    sys.exit(status)

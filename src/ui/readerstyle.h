@@ -54,15 +54,17 @@ static const int DICT_SIZES[] = {26, 30, 34, 38, 44, 52};
 /* The library's order and look. */
 static const char *const SORTS[] = {"Last read", "Title", "Author", "Newest file"};
 static const char *const VIEWS[] = {"List", "Covers"};
+/* Folders: each first-level folder in documents as one row, or none. */
+static const char *const FOLDERS[] = {"Off", "Show"};
 /* The covers grid, columns by rows. */
 static const struct { const char *name; int cols, rows; } GRIDS[] = {{"2 x 2", 2, 2}, {"3 x 2", 3, 2}, {"3 x 3", 3, 3}, {"4 x 3", 4, 3}};
 
 /* size, turn and comic are what a book gets the first time it opens; after
  * that it keeps its own. size 3 is 30, Books' size before these settings,
  * and dict_size 1 is 30 in Inter, the card's text before them. sort and
- * view are the library's. */
-static struct { int font, spacing, margins, justify, weight, flash, size, turn, comic, dict_size, dict_font, sort, view, grid; } style = {
-    0, 0, 1, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 3};
+ * view (and grid and folders) are the library's. */
+static struct { int font, spacing, margins, justify, weight, flash, size, turn, comic, dict_size, dict_font, sort, view, grid, folders; } style = {
+    0, 0, 1, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 3, 0};
 
 /* Adds a font file to a family: the one named, or else the name before the
  * first dash. The style is what follows the dash, so Literata-BoldItalic.ttf
@@ -159,9 +161,9 @@ static void settings_save(void) {
     FILE *f = save_begin(SETTINGS);
     if (!f) return;
     fprintf(f, "font %s\nspacing %d\nmargins %d\njustify %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\ndict_size %d\ndict_font %s\n"
-            "sort %d\nview %d\ngrid %d\n",
+            "sort %d\nview %d\ngrid %d\nfolders %d\n",
             fonts[style.font].name, style.spacing, style.margins, style.justify, style.weight, FLASHES[style.flash], EMS[style.size], style.turn,
-            COMIC_VIEWS[style.comic].mode, DICT_SIZES[style.dict_size], fonts[DICT_FONT0 + style.dict_font].name, style.sort, style.view, style.grid);
+            COMIC_VIEWS[style.comic].mode, DICT_SIZES[style.dict_size], fonts[DICT_FONT0 + style.dict_font].name, style.sort, style.view, style.grid, style.folders);
     save_end(f, SETTINGS, 0);
 }
 
@@ -189,6 +191,7 @@ static void settings_load(const char *path) {
         else if (!strcmp(line, "sort") && k >= 0 && k < COUNT(SORTS)) style.sort = k;
         else if (!strcmp(line, "view") && k >= 0 && k < COUNT(VIEWS)) style.view = k;
         else if (!strcmp(line, "grid") && k >= 0 && k < COUNT(GRIDS)) style.grid = k;
+        else if (!strcmp(line, "folders") && k >= 0 && k < COUNT(FOLDERS)) style.folders = k;
         else if (!strcmp(line, "dict_font")) { for (int i = DICT_FONT0; i < nfonts; i++) if (!strcmp(fonts[i].name, v)) style.dict_font = i - DICT_FONT0; }
     }
     if (f) fclose(f);
@@ -201,6 +204,48 @@ static void settings_load(const char *path) {
 static unsigned char ink[256];
 static void ink_set(float gamma) {
     for (int v = 0; v < 256; v++) ink[v] = (unsigned char)(255 * powf(v / 255.0f, gamma) + 0.5f);
+}
+
+/* ---- library search ---- */
+
+/* s in lower case for a search, with Latin letters that carry accents,
+ * Vietnamese ones too, as their plain letter: the keyboard has no accents.
+ * Combining marks are dropped; other characters are kept as they are. */
+static void search_fold(const char *s, char *out, int n) {
+    static const char latin1[] = "aaaaaaaceeeeiiiidnooooo.ouuuuytsaaaaaaaceeeeiiiidnooooo.ouuuuyty"; /* U+00C0.., '.' kept */
+    static const char ext_a[] = "aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllll"
+                                "nnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"; /* U+0100.. */
+    int o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o < n - 5;) {
+        const unsigned char *start = p;
+        unsigned c = *p++, more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        if (more) c &= 0x3F >> more;
+        for (; more && (*p & 0xC0) == 0x80; more--) c = c << 6 | (*p++ & 0x3F);
+        if (more) continue; /* a broken sequence */
+        char k = 0;
+        if (c < 0x80) k = (char)tolower((int)c);
+        else if (c >= 0xC0 && c <= 0xFF) k = latin1[c - 0xC0];
+        else if (c >= 0x100 && c <= 0x17F) k = ext_a[c - 0x100];
+        else if (c == 0x1A0 || c == 0x1A1) k = 'o';
+        else if (c == 0x1AF || c == 0x1B0) k = 'u';
+        else if (c >= 0x1EA0 && c <= 0x1EF9) /* Vietnamese, in runs by letter */
+            k = c < 0x1EB8 ? 'a' : c < 0x1EC8 ? 'e' : c < 0x1ECC ? 'i' : c < 0x1EE4 ? 'o' : c < 0x1EF2 ? 'u' : 'y';
+        else if (c >= 0x300 && c <= 0x36F) continue;
+        if (k && k != '.') out[o++] = k;
+        else { memcpy(out + o, start, p - start); o += p - start; }
+    }
+    out[o] = 0;
+}
+
+/* 1 when every word of query is in the title, the author or the path. */
+static int search_match(const char *query, const char *title, const char *author, const char *path) {
+    char all[1000], hay[1000], q[200], *save;
+    snprintf(all, sizeof all, "%s\n%s\n%s", title, author, path); /* a word can't run across two */
+    search_fold(all, hay, sizeof hay);
+    search_fold(query, q, sizeof q);
+    for (char *w = strtok_r(q, " ", &save); w; w = strtok_r(0, " ", &save))
+        if (!strstr(hay, w)) return 0;
+    return 1;
 }
 
 #endif

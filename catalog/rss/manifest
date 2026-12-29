@@ -1,0 +1,21 @@
+inkwell-app 1
+id rss
+name RSS
+version 0.1.0
+editions common
+boards pw3
+source https://github.com/repparw/inkwell-rss/tree/daa5fedff6f85087bea5542606b72ee5a64dd0ea
+provenance Unsigned v0.1.0 release. build.sh with Zig 0.16.0 and unmodified Inkwell UI headers at 0fb1ce6ad42fd748804c5a8f808b708805bb24b7. Python workers and licence copied verbatim.
+licence MIT
+needs root Runs as root and stores Miniflux keys in plain text under /usr/local/apps/rss/accounts.
+needs display Uses touch and the framebuffer, opening cached articles in Books.
+needs drive Caches subscriptions, EPUBs, optional images and pending read changes in /mnt/us/inkwell-rss.
+needs network Fetches RSS, Atom and Miniflux over HTTPS. Optional images contact third-party servers. Miniflux subscriptions and read changes sync to the selected account.
+needs power Uses Inkwell's sleep and frontlight handling.
+owns /mnt/us/inkwell-rss
+file /usr/local/apps/rss/rss 755 e0434145824ce210300a65379abf893d53cfa77512851f5e96b9f2270c9fdb33 https://github.com/repparw/inkwell-rss/releases/download/v0.1.0/rss
+file /usr/local/apps/rss/rss.py 644 5255b61dc799c2affd0bd5edf4595b2892159b2e48dd7f0d4cb9f12b536dea87 https://github.com/repparw/inkwell-rss/releases/download/v0.1.0/rss.py
+file /usr/local/apps/rss/miniflux.py 644 3ba77a2d0ec9dc9fbee75cac9ce55fa4628d2dbb47aaf0181e41f06a85d2d772 https://github.com/repparw/inkwell-rss/releases/download/v0.1.0/miniflux.py
+file /usr/local/apps/rss/pictures.py 644 a89880cfff06b8fd95d2854437e2ff2e59103c2d894aad4e90cb73f96c7cd25a https://github.com/repparw/inkwell-rss/releases/download/v0.1.0/pictures.py
+file /usr/local/apps/rss/LICENSE 644 d20c41342f1e570ccfcfad19c35baa365340771d803e5a60c445b5d3f23f9596 https://github.com/repparw/inkwell-rss/releases/download/v0.1.0/LICENSE
+home RSS|page|/usr/local/apps/rss/rss

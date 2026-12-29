@@ -298,19 +298,42 @@ static int wlan(const char *arg) {
     return pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
+/* The Bluetooth app, if it is there, turns Bluetooth off before the Kindle
+ * sleeps ("sleep"), as the chip can't be left on through it, and starts it
+ * again afterwards if it was on ("wake", which returns at once). */
+#ifndef BLUETOOTH
+#define BLUETOOTH "/usr/local/apps/bluetooth/bt"
+#endif
+static int bluetooth(const char *arg) {
+    if (!board_pw4() || access(BLUETOOTH, X_OK)) return 1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0); dup2(null, 1); dup2(null, 2);
+        for (int fd = 3; fd < 256; fd++) close(fd);
+        execlp("timeout", "timeout", "-k", "2", "15", BLUETOOTH, arg, (char *)0);
+        _exit(127);
+    }
+    int status;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 static int stay_awake(void) {
     return (keyfd >= 0 || keyfd2 >= 0) && access(SSH_WIFI_FLAG, F_OK) == 0 && access(SSH_AWAKE_FLAG, F_OK) == 0;
 }
 
-/* Blocks until the power button is pressed (1), leaving touches unread, or
+/* Waits for the power button or opening the cover (1), ignoring taps, or
  * until timeout_ms has passed (0). A timeout below 0 waits for the button. */
 static int wait_for_power(long timeout_ms) {
     long deadline = mono_ms() + timeout_ms;
     for (;;) {
         long left = timeout_ms < 0 ? -1 : deadline - mono_ms();
         if (timeout_ms >= 0 && left <= 0) return 0;
-        struct pollfd p[2] = {{keyfd, POLLIN, 0}, {keyfd2, POLLIN, 0}};
-        if (poll(p, 2, (int)left) > 0 && power_pressed()) return 1;
+        struct pollfd p[3] = {{keyfd, POLLIN, 0}, {keyfd2, POLLIN, 0}, {coverfd, POLLIN, 0}};
+        if (poll(p, 3, (int)left) > 0) {
+            int opened = p[2].revents && cover_event() == COVER_OPENED;
+            if (power_pressed() || opened) return 1;
+        }
     }
 }
 
@@ -403,8 +426,12 @@ static void sleep_panel(void) {
     if (!drew) refresh_all();
     else if (awake) refresh(0, H - 110, W, 80, WF_GC16, 0, 1);
     sync();
-    int woke = awake && wait_for_power(AWAKE_SECS * 1000L);
+    int bt_ok = bluetooth("sleep");
+    if (!bt_ok) fprintf(stderr, "sleep: Bluetooth shutdown failed; skipping suspend\n");
+    int woke = !bt_ok ? (keys ? wait_for_power(-1) : 1) : awake && wait_for_power(AWAKE_SECS * 1000L);
     while (!woke) {
+        /* The cover may have reopened while drawing or syncing. */
+        if (cover_event() == COVER_OPENED) break;
         /* The write returns once the Kindle wakes. The kernel can refuse
          * (a driver busy, or the USB cable in), and the write then fails
          * at once: stay on the sleep screen until the button instead of
@@ -437,6 +464,7 @@ static void sleep_panel(void) {
         sync(); /* what it saved, before the next suspend */
     }
     if (light >= 0 && (f = fopen(SLEEP_LIGHT, "w"))) { fprintf(f, "%d\n", light); fclose(f); }
+    bluetooth("wake");
 }
 
 /* The passcode's hash, when one is set (see lock.h). */

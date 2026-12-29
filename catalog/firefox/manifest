@@ -1,11 +1,11 @@
 inkwell-app 1
 id firefox
 name Firefox
-version 3
+version 4
 editions common pw4
 boards pw4
-source https://github.com/stanica/inkwell/tree/ec34fabfb6ba72ab36b87ab11f71b28b53bb198f
-provenance firefox: src/firefox/firefox.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); the .ko files: the kernel's own drivers, built with src/firefox/zram/build.sh; the other files as committed in src/firefox. Release firefox-3 on stanica/inkwell.
+source https://github.com/stanica/inkwell/tree/b42f5c52b0fd011dd50d65118501e725dd7c32ad
+provenance firefox: src/firefox/firefox.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); the .ko files: the kernel's own drivers, built with src/firefox/zram/build.sh; the other files as committed in src/firefox. Release firefox-4 on stanica/inkwell.
 licence MIT; zram-360278.ko and zsmalloc-360278.ko are GPL-2.0
 needs sandbox Firefox's own page sandbox is OFF: the Kindle's kernel can't do it. A page that breaks into Firefox could read its logins, reach your network and, through known holes in the kernel, take over the Kindle. Don't use it for accounts that matter.
 needs isolation Firefox runs as its own user with no privileges, and sees only its own files, five plain devices and its own processes. This is weaker than a sandbox.
@@ -18,18 +18,18 @@ needs network Uses Wi-Fi for the pages you open, and for lists of trackers and r
 needs display Takes the screen and touch while open, and hands them back on exit.
 needs root The app runs as root, like every Inkwell app.
 owns /mnt/us/firefox
-file /usr/local/apps/firefox/firefox 755 fd0421dccbec9831cbfb993cb6cfe54f930bf905d1acab5bc64f74c273566737 https://github.com/stanica/inkwell/releases/download/firefox-3/firefox
-file /usr/local/apps/firefox/engine 755 f8f85740e16f353a3a8f4d3f1545733cb8375e2212f16787121afd41f95d06db https://github.com/stanica/inkwell/releases/download/firefox-3/engine
-file /usr/local/apps/firefox/user.js 644 58da14c7ee008456e08677b8821717723538b98e368544c4b2fae849bce772ac https://github.com/stanica/inkwell/releases/download/firefox-3/user.js
-file /usr/local/apps/firefox/window/child.sys.mjs 644 10b8b60ac8a003704f9f55d6bedd8672ece0a8fe740e8658d75989a4f7c2f2c2 https://github.com/stanica/inkwell/releases/download/firefox-3/child.sys.mjs
-file /usr/local/apps/firefox/window/ext-button.js 644 ae3b816c447d6aadb0a4b9606a2fd1f0e4816edd2822b2fd1cd53864a117fb27 https://github.com/stanica/inkwell/releases/download/firefox-3/ext-button.js
-file /usr/local/apps/firefox/window/ext-child-tabs.js 644 0937ddade87b68734e20a42aaf206d1081f38b249b5ab0ca7bdd3697449289d3 https://github.com/stanica/inkwell/releases/download/firefox-3/ext-child-tabs.js
-file /usr/local/apps/firefox/window/ext-child.js 644 d1dbf13335425fee529f52b5281beb81306c6fa2d236857d7ddf406a0d4747c0 https://github.com/stanica/inkwell/releases/download/firefox-3/ext-child.js
-file /usr/local/apps/firefox/window/ext-modules.json 644 9324377bff148f04a27fb294e14c883532c31874bf6f7f3d9bf5badcb3c199d8 https://github.com/stanica/inkwell/releases/download/firefox-3/ext-modules.json
-file /usr/local/apps/firefox/window/ext-parent.js 644 f81f648ceb4a59ab395754e9027e45f0b0ae8a9ee9cf74e8754dacb093d8323d https://github.com/stanica/inkwell/releases/download/firefox-3/ext-parent.js
-file /usr/local/apps/firefox/window/ext-tabs.js 644 2015a992e2f2e8e11ae3de3d45666ceab34d4f6e19cbcedb723c4f82bb0176f7 https://github.com/stanica/inkwell/releases/download/firefox-3/ext-tabs.js
-file /usr/local/apps/firefox/window/main.js 644 6a222f4532e5620bf7eaef2d03ca8ee5646a7f9e4e435e4fc6535a3b58ddc39b https://github.com/stanica/inkwell/releases/download/firefox-3/main.js
-file /usr/local/apps/firefox/window/main.xhtml 644 abdd7655fd2c9488f70cf8a19c0987f1c91acbb71cf27c618622ece712187bac https://github.com/stanica/inkwell/releases/download/firefox-3/main.xhtml
-file /usr/local/apps/firefox/zram-360278.ko 644 190bd489f3cb39a10c39bcc84abdb971e594c296996171d7500aeaa743de647e https://github.com/stanica/inkwell/releases/download/firefox-3/zram-360278.ko
-file /usr/local/apps/firefox/zsmalloc-360278.ko 644 e23f47ba59146899b7ad426561ee3825cca292e3cd326d50930c05768b81467f https://github.com/stanica/inkwell/releases/download/firefox-3/zsmalloc-360278.ko
+file /usr/local/apps/firefox/firefox 755 f8e4aa67fb418dfa5c47e3d527fdce20ce61a3792b4d7c51c79d29af9b949db2 https://github.com/stanica/inkwell/releases/download/firefox-4/firefox
+file /usr/local/apps/firefox/engine 755 b2134b5bd237d07345377cab630762cefc08e8445eb8098e6065d4f844ad1053 https://github.com/stanica/inkwell/releases/download/firefox-4/engine
+file /usr/local/apps/firefox/user.js 644 ff56b4252e239b09cffd380db04fa2c78c6f8bd7797695fd98ca0797b1ed56dd https://github.com/stanica/inkwell/releases/download/firefox-4/user.js
+file /usr/local/apps/firefox/window/child.sys.mjs 644 8116df97e3ccfc4ff22ae46165a5e5b715c78d2822f074363142535b89c797c9 https://github.com/stanica/inkwell/releases/download/firefox-4/child.sys.mjs
+file /usr/local/apps/firefox/window/ext-button.js 644 ae3b816c447d6aadb0a4b9606a2fd1f0e4816edd2822b2fd1cd53864a117fb27 https://github.com/stanica/inkwell/releases/download/firefox-4/ext-button.js
+file /usr/local/apps/firefox/window/ext-child-tabs.js 644 0937ddade87b68734e20a42aaf206d1081f38b249b5ab0ca7bdd3697449289d3 https://github.com/stanica/inkwell/releases/download/firefox-4/ext-child-tabs.js
+file /usr/local/apps/firefox/window/ext-child.js 644 d1dbf13335425fee529f52b5281beb81306c6fa2d236857d7ddf406a0d4747c0 https://github.com/stanica/inkwell/releases/download/firefox-4/ext-child.js
+file /usr/local/apps/firefox/window/ext-modules.json 644 9324377bff148f04a27fb294e14c883532c31874bf6f7f3d9bf5badcb3c199d8 https://github.com/stanica/inkwell/releases/download/firefox-4/ext-modules.json
+file /usr/local/apps/firefox/window/ext-parent.js 644 f81f648ceb4a59ab395754e9027e45f0b0ae8a9ee9cf74e8754dacb093d8323d https://github.com/stanica/inkwell/releases/download/firefox-4/ext-parent.js
+file /usr/local/apps/firefox/window/ext-tabs.js 644 2015a992e2f2e8e11ae3de3d45666ceab34d4f6e19cbcedb723c4f82bb0176f7 https://github.com/stanica/inkwell/releases/download/firefox-4/ext-tabs.js
+file /usr/local/apps/firefox/window/main.js 644 bd87795e40b5be1c4dc54e1ca3464f639e5e53b9a7de57b2c5a25929d1f12226 https://github.com/stanica/inkwell/releases/download/firefox-4/main.js
+file /usr/local/apps/firefox/window/main.xhtml 644 abdd7655fd2c9488f70cf8a19c0987f1c91acbb71cf27c618622ece712187bac https://github.com/stanica/inkwell/releases/download/firefox-4/main.xhtml
+file /usr/local/apps/firefox/zram-360278.ko 644 190bd489f3cb39a10c39bcc84abdb971e594c296996171d7500aeaa743de647e https://github.com/stanica/inkwell/releases/download/firefox-4/zram-360278.ko
+file /usr/local/apps/firefox/zsmalloc-360278.ko 644 e23f47ba59146899b7ad426561ee3825cca292e3cd326d50930c05768b81467f https://github.com/stanica/inkwell/releases/download/firefox-4/zsmalloc-360278.ko
 home Firefox|globe|/usr/local/apps/firefox/firefox

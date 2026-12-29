@@ -30,7 +30,7 @@ static int cx, cy, wrap_pending, attr;
 static int top_m, bot_m; /* scroll region, inclusive */
 static int save_cx, save_cy, save_attr;
 static int alt_on, alt_cx, alt_cy;
-static int cursor_on = 1, app_cursor;
+static int cursor_on = 1, app_cursor, paste_marks;
 static unsigned char dirty_row[MAXR];
 static int show_kb = 1;
 
@@ -90,7 +90,7 @@ static void put_char(int c) {
 }
 
 static void reset_term(void) {
-    attr = 0; top_m = 0; bot_m = rows - 1; cursor_on = 1; app_cursor = 0;
+    attr = 0; top_m = 0; bot_m = rows - 1; cursor_on = 1; app_cursor = paste_marks = 0;
     clear_rows(0, MAXR);
     move_to(0, 0);
 }
@@ -110,6 +110,7 @@ static void set_mode(int on) {
         int m = i < nparam ? param[i] : 0;
         if (!priv) continue;
         if (m == 1) app_cursor = on;
+        else if (m == 2004) paste_marks = on;
         else if (m == 25) { cursor_on = on; dirty_row[cy] = 1; }
         else if (m == 47 || m == 1047 || m == 1049) {
             if (on == alt_on) continue;
@@ -306,6 +307,7 @@ static void draw_row(int r) {
 /* ---- the extra keys and the top bar ------------------------------------------ */
 
 enum { X_ESC = 1000, X_TAB, X_CTRL, X_LEFT, X_DOWN, X_UP, X_RIGHT };
+static int typed_mods; /* what a real keyboard holds down */
 static const struct { int code; const char *label; } extra_def[] = {
     {X_ESC, "esc"}, {X_TAB, "tab"}, {X_CTRL, "ctrl"}, {'~', "~"}, {'`', "`"}, {'<', "<"}, {'>', ">"},
     {X_LEFT, "\xE2\x86\x90"}, {X_DOWN, "\xE2\x86\x93"}, {X_UP, "\xE2\x86\x91"}, {X_RIGHT, "\xE2\x86\x92"},
@@ -399,15 +401,41 @@ static void start_shell(void) {
 
 static void say(const char *s) { while (*s) feed((unsigned char)*s++); }
 
+/* Types the clipboard. A program that asks for it is told where pasted text
+ * begins and ends, so that it doesn't take it for commands. */
+static void send_all(const char *s, int n) {
+    while (n > 0) {
+        ssize_t k = write(master, s, n > 512 ? 512 : n);
+        if (k > 0) { s += k; n -= k; continue; }
+        struct pollfd p = {master, POLLOUT, 0};
+        if (errno != EINTR && (errno != EAGAIN || poll(&p, 1, 300) <= 0)) return; /* it isn't reading */
+    }
+}
+static void paste(void) {
+    static char clip[EDIT_CLIP];
+    int n = clip_get(clip, sizeof clip, 1);
+    if (exited || !n) return;
+    for (int i = 0; i < n; i++) if (clip[i] == '\n') clip[i] = '\r';
+    if (paste_marks) send_all("\033[200~", 6);
+    send_all(clip, n);
+    if (paste_marks) send_all("\033[201~", 6);
+}
+
 static void send_key(int c) {
     if (exited) {
+        typed_mods = 0;
         if (c == K_ENTER) { reset_term(); start_shell(); }
         return;
     }
     char b[8];
     int n = 0;
     const char *seq = 0;
-    if (c == K_ENTER) b[n++] = '\r';
+    /* What a real keyboard has and the extra keys don't. */
+    static const char *const more[] = {"\033[H", "\033[F", "\033[5~", "\033[6~", "\033[2~", "\033[3~", "\033OP", "\033OQ", "\033OR",
+        "\033OS", "\033[15~", "\033[17~", "\033[18~", "\033[19~", "\033[20~", "\033[21~", "\033[23~", "\033[24~"};
+    if (typed_mods & MOD_ALT) b[n++] = 27;
+    if (c >= HK_HOME && c < HK_F1 + 12) seq = more[c - HK_HOME];
+    else if (c == K_ENTER) b[n++] = '\r';
     else if (c == K_BACK) b[n++] = 127;
     else if (c == X_ESC) b[n++] = 27;
     else if (c == X_TAB) b[n++] = '\t';
@@ -416,13 +444,15 @@ static void send_key(int c) {
     else if (c == X_RIGHT) seq = app_cursor ? "\033OC" : "\033[C";
     else if (c == X_LEFT) seq = app_cursor ? "\033OD" : "\033[D";
     else if (c > 0 && c < 128) {
-        if (ctrl_on) {
+        if (ctrl_on || typed_mods & MOD_CTRL) {
             if (c >= 'a' && c <= 'z') c -= 96;
             else if (c >= '@' && c <= '_') c -= 64;
             else if (c == ' ') c = 0;
+            else if (c == '/' || c == '-') c = 31;
         }
         b[n++] = (char)c;
     }
+    typed_mods = 0;
     if (seq) write(master, seq, strlen(seq));
     else if (n) write(master, b, n);
 }
@@ -448,6 +478,8 @@ static void flush(void) {
 int main(void) {
     if (fb_open() || fonts_load()) return 1;
     input_open();
+    want_keys = 1;
+    show_kb = !keyboards();
     signal(SIGPIPE, SIG_IGN);
     kb_enter_label = "enter";
     set_geometry();
@@ -465,10 +497,10 @@ int main(void) {
         for (int r = 0; r < rows; r++) pending |= dirty_row[r];
         int timeout = pending ? 15 : a2_count ? 2500 : 60000;
         if (evq_head == evq_tail) {
-            struct pollfd p[4] = {{touchfd, POLLIN, 0}, {keyfd, POLLIN, 0}, {master, POLLIN, 0}, {keyfd2, POLLIN, 0}};
-            int got = poll(p, 4, timeout), out = 0;
-            if (got > 0 && (p[0].revents || p[1].revents || p[3].revents)) input_read();
-            if (got > 0 && p[2].revents) {
+            struct pollfd p[1 + INPUT_FDS] = {{master, POLLIN, 0}};
+            int got = poll(p, 1 + input_fds(p + 1), timeout), out = 0;
+            if (got > !!p[0].revents) input_read();
+            if (got > 0 && p[0].revents) {
                 ssize_t n = read(master, buf, sizeof buf);
                 if (n > 0) {
                     idle_touch(); /* a program printing counts as activity */
@@ -499,6 +531,26 @@ int main(void) {
         event e = input_wait(0);
         if (e.type == EV_NONE) continue;
         if (e.type == EV_POWER) break;
+        if (e.type == EV_KEYBOARD) {
+            if (show_kb != !keyboards()) {
+                press_forget();
+                show_kb = !show_kb;
+                set_geometry();
+                draw_all();
+                refresh(0, 0, W, H, WF_GC16, 0, 0);
+            }
+            continue;
+        }
+        if (e.type == EV_KEYPRESS) {
+            /* Ctrl with these is the shell's, so the clipboard needs shift too. */
+            if (e.y == (MOD_CTRL | MOD_SHIFT) && (e.x == 'V' || e.x == 'C')) { if (e.x == 'V') paste(); continue; }
+            if (e.y == MOD_SHIFT && e.x == HK_INSERT) { paste(); continue; }
+            static const short to[] = {K_ENTER, K_BACK, X_ESC, X_TAB, X_UP, X_DOWN, X_LEFT, X_RIGHT};
+            typed_mods = e.y;
+            send_key(e.x >= HK_ENTER && e.x <= HK_RIGHT ? to[e.x - HK_ENTER] : e.x);
+            if (exited) flush();
+            continue;
+        }
         if (e.type == EV_DOWN) {
             if (hit(back_r, e.x, e.y)) press_on((rect){18, 18, 100, 76});
             else if (hit(kb_btn, e.x, e.y)) press_on(kb_btn);

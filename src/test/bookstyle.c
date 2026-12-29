@@ -157,6 +157,19 @@ int main(int argc, char **argv) {
     ink_set(WEIGHTS[2].gamma);
     check(ink[0] == 0 && ink[255] == 255 && ink[128] < 128 && ink[200] < 200, "weight darkens greys, not paper or ink");
 
+    /* library search: every word, in any of title, author and path */
+    const char *vt = "Vibe Coding", *va = "Addy Osmani", *vp = "Downloads/Vibe Coding_ The Future.mobi";
+    check(search_match("vibe", vt, va, vp) && search_match("CODING osmani", vt, va, vp), "words in any case, title and author");
+    check(!search_match("vibe engineering", vt, va, vp), "a book needs every word, not one of them");
+    check(search_match("downloads", vt, va, vp), "a folder name finds the books in it");
+    check(search_match("", vt, va, vp) && search_match("  vibe  ", vt, va, vp), "spaces around words are ignored");
+    check(!search_match("ecod", "Vibe", "Coding", "x.epub"), "a word does not run from the title into the author");
+    check(search_match("cafe", "Le Café", "", "") && search_match("Café", "le cafe", "", ""), "accents fold on both sides");
+    check(search_match("cafe", "Cafe\xcc\x81 noir", "", ""), "a combining accent is dropped");
+    check(search_match("tieng viet duong", "Tiếng Việt", "Đường", ""), "Vietnamese letters, đ included, fold to plain");
+    check(search_match("ngu", "Ngữ pháp", "", "") && !search_match("ngo", "Ngữ pháp", "", ""), "ữ is u, not o");
+    check(search_match("日本", "日本語", "", ""), "letters outside Latin are kept");
+
     printf("PASS book style: %u checks\n", checks);
     return 0;
 }

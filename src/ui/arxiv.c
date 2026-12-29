@@ -1,8 +1,5 @@
-/* arxiv: papers from arXiv, kept on the Kindle to read offline. Type a
- * paper number (1706.03762, or an old one like hep-th/9901001), and the app
- * fetches its title, authors and abstract from arXiv's API. Save offline
- * downloads the PDF to /mnt/us/arxiv and opens it in Books, which keeps the
- * page and bookmarks. Saved papers are listed on the first screen. */
+/* arxiv: discover papers, search arXiv or open a paper by number.
+ * arxiv-fetch provides metadata. Saved PDFs open in Books. */
 #include "ui.h"
 #include <ctype.h>
 #include <strings.h>
@@ -11,7 +8,9 @@
 
 #define ADIR "/mnt/us/arxiv"
 #define INDEX ADIR "/papers.txt"
-#define XML "/tmp/inkwell-arxiv.xml"
+#ifndef FETCH
+#define FETCH "/usr/local/bin/arxiv-fetch"
+#endif
 
 typedef struct { char id[64], title[400], authors[400], date[16]; } paper;
 static paper saved[300];
@@ -88,75 +87,87 @@ static int curl(const char *url, const char *out, const char *what) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
-/* Turns XML entities and runs of white space into plain text. */
-static void plain(const char *s, const char *e, char *out, int n) {
-    int k = 0, space = 0;
-    while (s < e && k < n - 4) {
-        if (*s == '&') {
-            const char *names[] = {"&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&#39;"}, chars[] = "&<>\"''";
-            int done = 0;
-            for (int i = 0; i < 6 && !done; i++)
-                if (!strncmp(s, names[i], strlen(names[i]))) { out[k++] = chars[i]; s += strlen(names[i]); done = 1; }
-            if (done) { space = 0; continue; }
-        }
-        if (isspace((unsigned char)*s)) { if (!space && k) out[k++] = ' '; space = 1; s++; continue; }
-        space = 0;
-        out[k++] = *s++;
+/* Metadata arrives in one bounded batch. A temporary file instead of a
+ * pipe lets the worker finish while the keyboard or a saved paper is up. */
+enum { TRENDING, SUBJECTS, SAVED, SEARCH, RECENT, NUMBER };
+static int view, top, count, failed, stale;
+static char query[128];
+static paper results[24];
+static char summaries[24][6000];
+static FILE *batch;
+static pid_t worker;
+static const struct { const char *name, *code; } subjects[] = {
+    {"Artificial intelligence", "cs.AI"}, {"Machine learning", "cs.LG"},
+    {"Computer vision", "cs.CV"}, {"Language and computation", "cs.CL"},
+    {"Robotics", "cs.RO"}, {"Software engineering", "cs.SE"},
+    {"Statistics and machine learning", "stat.ML"}, {"Probability", "math.PR"},
+    {"Quantum physics", "quant-ph"}, {"Astrophysics of galaxies", "astro-ph.GA"},
+    {"Biological physics", "physics.bio-ph"}, {"Economics", "econ.GN"},
+};
+#define NSUBJECTS ((int)(sizeof subjects / sizeof *subjects))
+static int subject;
+
+static int read_batch(FILE *f) {
+    char line[7200];
+    int n = 0;
+    rewind(f);
+    while (n < 24 && fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n')) break;
+        line[strcspn(line, "\n")] = 0;
+        char *field[5], *rest = line;
+        for (int i = 0; i < 5; i++) field[i] = strsep(&rest, "\t");
+        if (!field[4] || !*field[0] || strlen(field[0]) >= sizeof results[n].id) continue;
+        paper *p = &results[n];
+        snprintf(p->id, sizeof p->id, "%s", field[0]);
+        snprintf(p->title, sizeof p->title, "%s", field[1]);
+        snprintf(p->authors, sizeof p->authors, "%s", field[2]);
+        snprintf(p->date, sizeof p->date, "%s", field[3]);
+        snprintf(summaries[n], sizeof summaries[n], "%s", field[4]);
+        n++;
     }
-    while (k && out[k - 1] == ' ') k--;
-    out[k] = 0;
+    return n;
 }
 
-/* The text between <tag> and </tag>, searching from p. */
-static const char *tag(const char *p, const char *name, char *out, int n) {
-    char open[32], close[32];
-    snprintf(open, sizeof open, "<%s", name);
-    snprintf(close, sizeof close, "</%s>", name);
-    const char *a = strstr(p, open);
-    if (!a) return 0;
-    a = strchr(a, '>');
-    if (!a) return 0;
-    a++;
-    const char *b = strstr(a, close);
-    if (!b) return 0;
-    plain(a, b, out, n);
-    return b + strlen(close);
+static void cancel_fetch(void) {
+    if (worker > 0) {
+        kill(worker, SIGTERM);
+        while (waitpid(worker, 0, 0) < 0 && errno == EINTR) {}
+        worker = 0;
+    }
+    if (batch) { fclose(batch); batch = 0; }
 }
 
-static char abstract[6000];
-
-static int fetch_meta(const char *id, paper *p) {
-    char url[200];
-    snprintf(url, sizeof url, "https://export.arxiv.org/api/query?id_list=%s", id);
-    unlink(XML);
-    if (curl(url, XML, "Asking arXiv...")) return -1;
-    FILE *f = fopen(XML, "r");
-    if (!f) return -1;
-    static char xml[200000];
-    size_t n = fread(xml, 1, sizeof xml - 1, f);
-    fclose(f);
-    xml[n] = 0;
-    const char *e = strstr(xml, "<entry>");
-    if (!e) return -2;
-    memset(p, 0, sizeof *p);
-    snprintf(p->id, sizeof p->id, "%s", id);
-    if (!tag(e, "title", p->title, sizeof p->title) || !strcmp(p->title, "Error")) return -2;
-    char pub[64] = "";
-    tag(e, "published", pub, sizeof pub);
-    snprintf(p->date, sizeof p->date, "%.10s", pub);
-    tag(e, "summary", abstract, sizeof abstract);
-    const char *q = e;
-    char name[120];
-    int count = 0;
-    while ((q = tag(q, "name", name, sizeof name))) {
-        if (count < 6) {
-            size_t l = strlen(p->authors);
-            snprintf(p->authors + l, sizeof p->authors - l, "%s%s", count ? ", " : "", name);
-        }
-        count++;
+static void show(int next, const char *value) {
+    cancel_fetch();
+    view = next;
+    top = count = failed = stale = 0;
+    if (view == SAVED || view == SUBJECTS) return;
+    const char *mode = view == TRENDING ? "trending" : view == RECENT ? "subject" : view == NUMBER ? "id" : "search";
+    batch = tmpfile();
+    if (!batch) { failed = 1; return; }
+    worker = fork();
+    if (worker == 0) {
+        if (dup2(fileno(batch), 1) < 0) _exit(127);
+        execl(FETCH, "arxiv-fetch", mode, value, (char *)0);
+        _exit(127);
     }
-    if (count > 6) { size_t l = strlen(p->authors); snprintf(p->authors + l, sizeof p->authors - l, " and %d more", count - 6); }
-    return 0;
+    if (worker < 0) { worker = 0; cancel_fetch(); failed = 1; }
+}
+
+static int finished(void) {
+    int status;
+    if (worker <= 0) return 0;
+    pid_t r = waitpid(worker, &status, WNOHANG);
+    if (!r || (r < 0 && errno == EINTR)) return 0;
+    worker = 0;
+    failed = r < 0 || !WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 2);
+    if (!failed) {
+        stale = WEXITSTATUS(status) == 2;
+        count = read_batch(batch);
+    }
+    fclose(batch);
+    batch = 0;
+    return 1;
 }
 
 /* Accepts what people paste: arXiv:2401.01234v2, a URL, spaces. */
@@ -167,13 +178,26 @@ static int normalise(const char *in, char *out, int n) {
     if (!slash) slash = strstr(p, "/pdf/");
     if (slash) p = slash + 5;
     if (!strncasecmp(p, "arxiv:", 6)) p += 6;
-    int k = 0;
-    for (; *p && *p != ' ' && k < n - 1; p++) out[k++] = *p;
+    size_t k = strcspn(p, " ?#");
+    if (k >= (size_t)n) return -1;
+    /* A number alone (possibly versioned), not a search containing one. */
+    if (!slash && p[k + strspn(p + k, " ")]) return -1;
+    if (k > 4 && !strncmp(p + k - 4, ".pdf", 4)) k -= 4;
+    memcpy(out, p, k);
     out[k] = 0;
-    if (k > 4 && !strcmp(out + k - 4, ".pdf")) out[k - 4] = 0;
-    int digits = 0, dot = 0, sl = 0;
-    for (char *c = out; *c; c++) { if (isdigit((unsigned char)*c)) digits++; else if (*c == '.') dot++; else if (*c == '/') sl++; }
-    return digits >= 7 && (dot || sl) ? 0 : -1;
+    const char *part = strchr(out, '/');
+    int legacy = part != 0;
+    if (legacy) {
+        if (part == out || strspn(out, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-") != (size_t)(part - out)) return -1;
+    } else {
+        if (strspn(out, "0123456789") != 4 || out[4] != '.') return -1;
+        part = out + 4;
+    }
+    int digits = strspn(++part, "0123456789");
+    if (legacy ? digits != 7 : (digits != 4 && digits != 5)) return -1;
+    part += digits;
+    if (*part == 'v' && isdigit((unsigned char)part[1])) { part++; part += strspn(part, "0123456789"); }
+    return *part ? -1 : 0;
 }
 
 /* ---- drawing ------------------------------------------------------------------------------ */
@@ -187,9 +211,7 @@ static void wrap_line(const char *s, int n, void *v) {
     memcpy(b, s, n);
     b[n] = 0;
     if (c->lines == c->max - 1 && s[n] && s[n + 1]) { /* the last line that fits ends in an ellipsis */
-        char fit[620];
-        snprintf(fit, sizeof fit, "%s ...", b);
-        snprintf(b, sizeof b, "%s", fit);
+        if (n + 4 < (int)sizeof b) memcpy(b + n, " ...", 5);
     }
     text(c->f, c->px, c->x, c->y + c->lines * c->lh, b, (unsigned char)c->ink);
     c->lines++;
@@ -201,32 +223,56 @@ static int wrapped(font *f, int px, int x, int y, int w, int lh, int max, const 
     return y + c.lines * lh;
 }
 
-static const rect entry_r = {MARGIN, 190, 1072 - 2 * MARGIN, 120};
-#define LIST_Y 400
-#define ROW_H 132
+static const rect entry_r = {MARGIN, 176, 1072 - 2 * MARGIN, 100};
+static const rect prev_b = {MARGIN, 1324, 220, 90}, next_b = {1072 - MARGIN - 220, 1324, 220, 90};
+static rect tab(int i) { return (rect){MARGIN + i * 326, 306, 308, 84}; }
+#define LIST_Y 474
+#define ROW_H 138
+#define PER 6
 
-static int top;
+static int total(void) { return view == SAVED ? nsaved : view == SUBJECTS ? NSUBJECTS : count; }
 static void draw_main(void) {
     header("arXiv");
     rrect_fill(entry_r.x, entry_r.y, entry_r.w, entry_r.h, 24, 0xF0);
-    rrect_line(entry_r.x + 1.5f, entry_r.y + 1.5f, entry_r.w - 3, entry_r.h - 3, 23, 3, BLACK);
-    text(&f_ui, 40, entry_r.x + 34, entry_r.y + 36, "Paper number, like 1706.03762", 0x70);
-    text(&f_ui_bold, 30, MARGIN, LIST_Y - 60, nsaved ? "Saved for offline reading" : "Papers you save appear here, ready to read offline.", 0x40);
-    int per = (H - LIST_Y - 140) / ROW_H;
-    for (int i = top; i < nsaved && i < top + per; i++) {
-        paper *p = &saved[nsaved - 1 - i]; /* newest first */
+    text(&f_ui, 38, MARGIN + 30, 202, "Search papers or enter an arXiv number", 0x50);
+    char label[180], fit[430];
+    snprintf(label, sizeof label, "Saved (%d)", nsaved);
+    pill(tab(TRENDING), "Trending", view == TRENDING);
+    pill(tab(SUBJECTS), "Subjects", view == SUBJECTS || view == RECENT);
+    pill(tab(SAVED), label, view == SAVED);
+    if (view == TRENDING) snprintf(label, sizeof label, "Trending on Hugging Face%s", stale ? "  ·  Cached" : "");
+    else if (view == SAVED) snprintf(label, sizeof label, "Saved for offline reading");
+    else if (view == SUBJECTS) snprintf(label, sizeof label, "Choose a subject for recent papers");
+    else if (view == RECENT) snprintf(label, sizeof label, "Latest in %s", subjects[subject].name);
+    else snprintf(label, sizeof label, "Results for %s", query);
+    text_fit(&f_ui_bold, 30, label, W - 2 * MARGIN, fit, sizeof fit);
+    text(&f_ui_bold, 30, MARGIN, 422, fit, 0x40);
+    if (!total()) {
+        const char *msg = worker > 0 ? "Loading papers…" : failed ? "Couldn’t load papers. Check Wi-Fi." :
+            view == SAVED ? "Papers you save will appear here." : "No matching papers.";
+        text_center(&f_ui, 36, W / 2, 670, msg, 0x50);
+        return;
+    }
+    for (int i = top; i < total() && i < top + PER; i++) {
         int y = LIST_Y + (i - top) * ROW_H;
-        char fit[420], sub[200], au[160];
-        text_fit(&f_serif_bold, 40, p->title, W - 2 * MARGIN, fit, sizeof fit);
-        text(&f_serif_bold, 40, MARGIN, y + 14, fit, BLACK);
-        text_fit(&f_ui, 26, p->authors, W - 2 * MARGIN - 300, au, sizeof au);
-        snprintf(sub, sizeof sub, "%s", au);
-        text(&f_ui, 26, MARGIN, y + 74, sub, 0x50);
-        text_right(&f_ui, 26, W - MARGIN, y + 74, p->id, 0x50);
+        if (view == SUBJECTS) {
+            text(&f_serif_bold, 43, MARGIN, y + 40, subjects[i].name, BLACK);
+            text_right(&f_ui, 29, W - MARGIN, y + 48, subjects[i].code, 0x50);
+        } else {
+            paper *p = view == SAVED ? &saved[nsaved - 1 - i] : &results[i];
+            wrapped(&f_serif_bold, 38, MARGIN, y + 4, W - 2 * MARGIN - 40, 43, 2, p->title, BLACK);
+            int saved_here = find_saved(p->id) >= 0;
+            const char *right = view == SAVED ? p->id : saved_here ? "Saved" : p->date;
+            text_fit(&f_ui, 26, p->authors, W - 2 * MARGIN - text_width(&f_ui, 26, right) - 24, fit, sizeof fit);
+            text(&f_ui, 26, MARGIN, y + 96, fit, 0x50);
+            text_right(&f_ui, 26, W - MARGIN, y + 96, right, 0x50);
+        }
         fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
     }
-    if (top > 0) pill((rect){MARGIN, H - 120, 220, 90}, "Previous", 0);
-    if (top + per < nsaved) pill((rect){W - MARGIN - 220, H - 120, 220, 90}, "Next", 0);
+    if (top > 0) pill(prev_b, "Previous", 0);
+    if (top + PER < total()) pill(next_b, "Next", 0);
+    snprintf(label, sizeof label, "%d / %d", top / PER + 1, (total() + PER - 1) / PER);
+    text_center(&f_ui, 29, W / 2, 1350, label, 0x50);
 }
 
 /* ---- reading ------------------------------------------------------------------------------- */
@@ -243,7 +289,8 @@ static void open_reader(const paper *pp) {
 }
 
 /* One paper: title, authors, date, abstract, and Save, Read or Remove. */
-static void detail(paper *pp, int is_saved) {
+static void detail(paper *pp, const char *summary) {
+    int is_saved = !summary || find_saved(pp->id) >= 0;
     paper p = *pp;
     char ab[6000] = "";
     if (is_saved) {
@@ -251,7 +298,7 @@ static void detail(paper *pp, int is_saved) {
         abs_path(p.id, ap, sizeof ap);
         FILE *f = fopen(ap, "r");
         if (f) { size_t n = fread(ab, 1, sizeof ab - 1, f); ab[n] = 0; fclose(f); }
-    } else snprintf(ab, sizeof ab, "%s", abstract);
+    } else snprintf(ab, sizeof ab, "%s", summary);
     int confirm = 0;
     for (;;) {
         rect main_b = {MARGIN, H - 140, 440, 100}, side_b = {W - MARGIN - 400, H - 140, 400, 100};
@@ -280,6 +327,7 @@ static void detail(paper *pp, int is_saved) {
             if (hit(back_btn, e.x, e.y) || (!is_saved && hit(side_b, e.x, e.y))) return;
             if (hit(main_b, e.x, e.y)) {
                 if (!is_saved) {
+                    if (nsaved >= 300) { toast("Remove a saved paper first."); sleep(2); break; }
                     char url[200], out[200], part[210];
                     mkdir(ADIR, 0755);
                     pdf_path(p.id, out, sizeof out);
@@ -292,12 +340,17 @@ static void detail(paper *pp, int is_saved) {
                         sleep(2);
                         break;
                     }
-                    rename(part, out);
+                    if (rename(part, out)) {
+                        unlink(part);
+                        toast("Couldn’t save the PDF.");
+                        sleep(2);
+                        break;
+                    }
                     char ap[200];
                     abs_path(p.id, ap, sizeof ap);
                     FILE *f = fopen(ap, "w");
                     if (f) { fputs(ab, f); fclose(f); }
-                    if (nsaved < 300) saved[nsaved++] = p;
+                    saved[nsaved++] = p;
                     save_index();
                     is_saved = 1;
                 }
@@ -324,42 +377,56 @@ int main(void) {
     input_open();
     signal(SIGPIPE, SIG_IGN);
     load_index();
+    show(TRENDING, "");
     for (;;) {
-        int per = (H - LIST_Y - 140) / ROW_H;
-        const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
+        if (top && top >= total()) top -= PER;
         draw_main();
         flip();
         event e;
         for (;;) {
-            e = input_wait(-1);
-            if (e.type == EV_POWER) return 0;
+            e = input_wait(worker > 0 ? 250 : -1);
+            if (e.type == EV_POWER) { cancel_fetch(); return 0; }
             if (e.type == EV_DOWN) {
                 if (hit(back_btn, e.x, e.y)) press_on(back_btn);
                 else if (hit(entry_r, e.x, e.y)) press_on(entry_r);
                 continue;
             }
-            if (e.type == EV_TAP) break;
+            if (e.type == EV_TAP || (e.type == EV_NONE && finished())) break;
         }
         press_forget();
-        if (hit(back_btn, e.x, e.y)) return 0;
-        if (top > 0 && hit(prev_b, e.x, e.y)) { top -= per; continue; }
-        if (top + per < nsaved && hit(next_b, e.x, e.y)) { top += per; continue; }
-        if (hit(entry_r, e.x, e.y)) {
-            char buf[80] = "", id[64];
-            if (!text_entry("arXiv", "Paper number, like 1706.03762", buf, sizeof buf, 0)) continue;
-            if (normalise(buf, id, sizeof id)) { toast("That doesn't look like an arXiv number."); sleep(2); continue; }
-            int k = find_saved(id);
-            if (k >= 0) { detail(&saved[k], 1); continue; }
-            paper p;
-            int r = fetch_meta(id, &p);
-            if (r == -1) { toast("Couldn't reach arXiv. Is Wi-Fi on?"); sleep(2); continue; }
-            if (r == -2) { toast("arXiv has no paper with that number."); sleep(2); continue; }
-            detail(&p, 0);
+        if (e.type != EV_TAP) {
+            if (view == NUMBER && count == 1) {
+                detail(&results[0], summaries[0]);
+                show(TRENDING, "");
+            }
             continue;
         }
-        if (e.y >= LIST_Y && e.y < LIST_Y + per * ROW_H) {
+        if (hit(back_btn, e.x, e.y)) {
+            if (view == TRENDING) { cancel_fetch(); return 0; }
+            show(view == RECENT ? SUBJECTS : TRENDING, "");
+        } else if (hit(tab(TRENDING), e.x, e.y)) show(TRENDING, "");
+        else if (hit(tab(SUBJECTS), e.x, e.y)) show(SUBJECTS, "");
+        else if (hit(tab(SAVED), e.x, e.y)) show(SAVED, "");
+        else if (top > 0 && hit(prev_b, e.x, e.y)) top -= PER;
+        else if (top + PER < total() && hit(next_b, e.x, e.y)) top += PER;
+        else if (hit(entry_r, e.x, e.y)) {
+            char buf[128] = "", id[64];
+            if (!text_entry("arXiv", "Keywords, paper number or URL", buf, sizeof buf, 0) || !*buf) continue;
+            if (!normalise(buf, id, sizeof id)) {
+                int k = find_saved(id);
+                if (k >= 0) { detail(&saved[k], 0); continue; }
+                snprintf(query, sizeof query, "%s", id);
+                show(NUMBER, id);
+            } else {
+                snprintf(query, sizeof query, "%s", buf);
+                show(SEARCH, query);
+            }
+        } else if (e.y >= LIST_Y && e.y < LIST_Y + PER * ROW_H) {
             int i = top + (e.y - LIST_Y) / ROW_H;
-            if (i < nsaved) detail(&saved[nsaved - 1 - i], 1);
+            if (i >= total()) continue;
+            if (view == SUBJECTS) { subject = i; show(RECENT, subjects[i].code); }
+            else if (view == SAVED) detail(&saved[nsaved - 1 - i], 0);
+            else detail(&results[i], summaries[i]);
         }
     }
 }

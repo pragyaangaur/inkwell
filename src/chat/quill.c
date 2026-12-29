@@ -159,21 +159,17 @@ static void draw_chat(void) {
     }
 }
 
-static void draw_field(const char *buf) {
+static void draw_field(editor *ed) {
+    const char *buf = ed->s;
     int x = MARGIN, w = W - 2 * MARGIN;
     fill(0, FIELD_Y2 - 8, W, FIELD_H2 + 16, WHITE);
     /* 0xF0 is the lightest level the panel stores (it keeps the top four bits),
      * so the fast A2 refresh treats it as white and each keystroke shows at once.
      * A2 leaves pixels that start out grey alone, which hid typing on 0xEC. */
     rrect_fill(x, FIELD_Y2, w, FIELD_H2, FIELD_H2 / 2.0f, 0xF0);
-    char fit[1100];
-    const char *p = buf;
-    while (*p && text_width(&f_ui, 38, p) > w - 90) { p++; while ((*p & 0xC0) == 0x80) p++; }
-    snprintf(fit, sizeof fit, "%s", p);
     if (!buf[0] && !busy) text(&f_ui, 38, x + 54, FIELD_Y2 + 28, ready ? "Message Quill" : "Quill is waking up...", 0x80);
     else if (busy && !buf[0]) text(&f_ui, 38, x + 54, FIELD_Y2 + 28, "Quill is writing...", 0x80);
-    int end = buf[0] ? text(&f_ui, 38, x + 40, FIELD_Y2 + 28, fit, BLACK) : x + 40;
-    if (!busy) fill(end + 3, FIELD_Y2 + 24, 4, 52, BLACK);
+    if (buf[0] || !busy) edit_draw_box(ed, 0, 38, x + 40, FIELD_Y2 + 28, 50, w - 90);
 }
 
 static void draw_header(void) {
@@ -200,6 +196,7 @@ int main(int argc, char **argv) {
     (void)argc;
     if (fb_open() || fonts_load()) return 1;
     input_open();
+    want_keys = 1;
     signal(SIGPIPE, SIG_IGN);
     FILE *f = fopen(CONF, "r");
     if (f) { smart = fgetc(f) == 's'; fclose(f); }
@@ -207,26 +204,28 @@ int main(int argc, char **argv) {
     llm_start();
 
     char input[1024] = "", lnbuf[1024];
+    static editor ed;
+    edit_begin(&ed, input, sizeof input, 0);
     kb_enter_label = "send";
     fill(0, 0, W, H, WHITE);
     draw_header();
     draw_chat();
-    draw_field(input);
+    draw_field(&ed);
     kb_draw();
     flip_flash();
 
     int dirty = 0, chat_dirty = 0;
     for (;;) {
         if (evq_head == evq_tail) {
-            struct pollfd p[4] = {{touchfd, POLLIN, 0}, {keyfd, POLLIN, 0}, {llm_out, POLLIN, 0}, {keyfd2, POLLIN, 0}};
-            int got = poll(p, 4, dirty || chat_dirty ? 500 : 60000);
-            if (got > 0 && (p[0].revents || p[1].revents || p[3].revents)) input_read();
+            struct pollfd p[1 + INPUT_FDS] = {{llm_out, POLLIN, 0}};
+            int got = poll(p, 1 + input_fds(p + 1), dirty ? type_pause_ms() - 100 : chat_dirty ? 500 : 60000);
+            if (got > !!p[0].revents) input_read();
             if (got == 0) idle_check();
         }
         while (llm_out >= 0 && llm_line(lnbuf, sizeof lnbuf)) {
             if (!strncmp(lnbuf, "READY", 5)) {
                 ready = 1;
-                if (!input[0]) { draw_field(input); refresh(0, FIELD_Y2 - 8, W, FIELD_H2 + 16, WF_GL16, 0, 0); }
+                if (!input[0]) { draw_field(&ed); refresh(0, FIELD_Y2 - 8, W, FIELD_H2 + 16, WF_GL16, 0, 0); }
             } else if (!strncmp(lnbuf, "T ", 2) && busy) {
                 idle_touch(); /* writing an answer counts as activity */
                 append_last(lnbuf + 2);
@@ -239,7 +238,7 @@ int main(int argc, char **argv) {
                     if (nmsgs && !msgs[nmsgs - 1].text[0]) append_last("(no answer)");
                     draw_header();
                     draw_chat();
-                    draw_field(input);
+                    draw_field(&ed);
                     refresh(0, 0, W, FIELD_Y2 + FIELD_H2 + 8, WF_GL16, 0, 0);
                     chat_dirty = 0;
                 }
@@ -254,7 +253,7 @@ int main(int argc, char **argv) {
         event e = input_wait(0);
         if (e.type == EV_NONE) {
             if (evq_head != evq_tail) continue;
-            if (dirty) { draw_field(input); type_settle(0, FIELD_Y2 - 8, W, FIELD_H2 + 16); dirty = 0; }
+            if (dirty) { draw_field(&ed); type_settle(0, FIELD_Y2 - 8, W, FIELD_H2 + 16); dirty = 0; }
             if (chat_dirty && !busy) { refresh(0, TOP, W, CHAT_B - TOP, WF_GL16, 0, 0); chat_dirty = 0; }
             continue;
         }
@@ -266,7 +265,9 @@ int main(int argc, char **argv) {
             else kb_down(e.x, e.y);
             continue;
         }
-        if (e.type != EV_TAP) continue;
+        if (e.type == EV_KEYPRESS && e.x == HK_ESC) break;
+        if (e.type != EV_TAP && e.type != EV_KEYPRESS) continue;
+        if (e.type == EV_KEYPRESS) goto typed;
         if (hit(back_btn, e.x, e.y)) { press_forget(); break; }
         if (busy && hit(stop_btn, e.x, e.y)) { press_off(); dprintf(llm_in, "S\n"); continue; }
         if (hit(new_btn, e.x, e.y)) {
@@ -292,13 +293,14 @@ int main(int argc, char **argv) {
             nmsgs = 0;
             draw_header();
             draw_chat();
-            draw_field(input);
+            draw_field(&ed);
             refresh(0, 0, W, FIELD_Y2 + FIELD_H2 + 8, WF_GC16, 0, 0);
             continue;
         }
-        int c = kb_tap(e.x, e.y), len = strlen(input);
+    typed:;
+        int c = e.type == EV_KEYPRESS ? e.x : kb_tap(e.x, e.y), len = ed.len;
         if (c == K_NONE) continue;
-        if (c == K_ENTER) {
+        if (c == K_ENTER || c == HK_ENTER) {
             if (!len || busy || !ready) continue;
             add_msg(1, input);
             add_msg(0, "");
@@ -306,23 +308,19 @@ int main(int argc, char **argv) {
             for (const char *c = input; *c; c++) dprintf(llm_in, *c == '\\' ? "\\\\" : "%c", *c);
             dprintf(llm_in, "\n");
             input[0] = 0;
+            edit_end(&ed);
+            edit_begin(&ed, input, sizeof input, 0);
             busy = 1;
             draw_header();
             draw_chat();
-            draw_field(input);
+            draw_field(&ed);
             refresh(0, 0, W, FIELD_Y2 + FIELD_H2 + 8, WF_GL16, 0, 0);
             continue;
         }
-        if (c == K_BACK) {
-            while (len > 0 && (input[len - 1] & 0xC0) == 0x80) len--;
-            if (len) input[len - 1] = 0;
-        } else if (c > 0 && len < (int)sizeof input - 1) {
-            input[len] = (char)c;
-            input[len + 1] = 0;
-        }
-        draw_field(input);
-        type_frame(0, FIELD_Y2 - 8, W, FIELD_H2 + 16);
+        if (!edit_key(&ed, c == K_BACK ? HK_BACK : c, e.type == EV_KEYPRESS ? e.y : 0, 0)) continue;
         dirty = 1;
+        draw_field(&ed);
+        type_frame(0, FIELD_Y2 - 8, W, FIELD_H2 + 16);
     }
     llm_stop();
     return 0;

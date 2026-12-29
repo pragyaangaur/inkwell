@@ -2,7 +2,8 @@
 review flags, edition and board filtering, SHA-256 checks, archive
 traversal and links, owned paths, collisions, and that remove and update
 touch only what the record lists. Usage: apps.py <inkwell-apps> <scratch>"""
-import fcntl, hashlib, io, json, os, stat, subprocess, sys, tarfile, zipfile
+import errno, fcntl, hashlib, io, json, os, runpy, stat, subprocess, sys, tarfile, zipfile
+from unittest.mock import patch
 
 TOOL, W = sys.argv[1], sys.argv[2]
 R = W + "/root"
@@ -140,7 +141,9 @@ tp2 = b"\x7fELF touchpad v2"
 put(DL + "/touchpad2", tp2)
 put(R + "/etc/own/catalog", (catalog("c2", {"tp": tp_manifest(
     "2", files=[("/usr/local/apps/tp/touchpad", "755", tp2, "touchpad2")], home="Touch|touchpad|/usr/local/apps/tp/touchpad --v2")}) + "\n").encode())
+os.makedirs(R + "/usr/local/apps/tp/runtime/mount")
 rc, out = run("update", "tp", "--yes")
+check(os.path.isdir(R + "/usr/local/apps/tp/runtime/mount"), "update preserves runtime-created directories")
 check(rc == 0 and rd("/usr/local/apps/tp/touchpad") == tp2 and not os.path.exists(R + "/usr/local/apps/tp/usb-hid"),
       "update replaces a changed file and deletes a dropped one")
 check(rd("/etc/own/apps").decode() == HOME + "Touch|touchpad|/usr/local/apps/tp/touchpad --v2\n", "update swaps the home line")
@@ -150,6 +153,7 @@ put(R + "/usr/local/apps/tp/notes.txt", b"the owner's")
 rc, out = run("remove", "tp")
 check(rc == 0 and not os.path.exists(R + "/usr/local/apps/tp/touchpad") and rd("/usr/local/apps/tp/notes.txt") == b"the owner's",
       "remove keeps a file the app's folder got later")
+check(os.path.isdir(R + "/usr/local/apps/tp/runtime/mount"), "remove preserves runtime-created directories")
 check(rd("/etc/own/apps").decode() == HOME and not os.path.exists(R + "/etc/own/installed/tp"),
       "remove takes back only its home line and its record")
 
@@ -325,5 +329,21 @@ put(R + "/etc/own/apps", b"".join(("App%d|book|/bin/a%d\n" % (i, i)).encode() fo
 rc, out = run("install", "tp", "--yes")
 check(rc == 1 and "home has 20 apps" in out, "a full home refuses another icon")
 put(R + "/etc/own/apps", before)
+
+# A bind mount may not be detected by ismount; rmdir then returns EBUSY.
+# Simulate this without creating a real mount or needing root.
+with patch.dict(os.environ, {"INKWELL_APPS_ROOT": R}):
+    cleanup = runpy.run_path(TOOL)["prune"]
+busy = R + "/usr/local/apps/tp/busy"
+os.makedirs(busy)
+real_rmdir = os.rmdir
+def busy_rmdir(path):
+    if path == busy:
+        raise OSError(errno.EBUSY, "mount is busy")
+    real_rmdir(path)
+with patch("os.rmdir", side_effect=busy_rmdir) as mock_rmdir:
+    cleanup(["/usr/local/apps/tp/"], ["/usr/local/apps/tp/busy/file"])
+check(os.path.isdir(busy) and any(call.args == (busy,) for call in mock_rmdir.call_args_list),
+      "busy recorded mount does not interrupt cleanup")
 
 print("PASS apps: %d checks" % checks)

@@ -27,7 +27,7 @@ install refuse anything else, so the owner confirms exactly what was shown.
 One lock lets only one install, update or remove run at a time.
 INKWELL_APPS_ROOT puts every system path under another folder, for tests.
 """
-import fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, zipfile
+import errno, fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, zipfile
 
 ROOT = os.environ.get("INKWELL_APPS_ROOT", "").rstrip("/")
 FORMAT = 1
@@ -443,7 +443,7 @@ def commit(m, plan, old, reviewed, base):
         for dest, digests in recorded(old).items():
             if dest not in new_files:
                 delete_file(dest, digests, old_roots)
-        prune(old_roots)
+        prune(old_roots, recorded(old))
     lines = [l for l in home_lines() if not (old and l == old.get("home"))]
     if m["home"]:
         lines.append(m["home"])
@@ -474,16 +474,35 @@ def delete_file(dest, digests, roots):
     os.remove(sysp(dest))
 
 
-def prune(roots):
-    """Removes the empty folders the app made, never a file in them, and
-    never through a link."""
-    for root in roots:
-        top = sysp(root.rstrip("/"))
-        if os.path.islink(top) or any(os.path.islink(sysp(p)) for p in parents(root)):
+def prune(roots, files):
+    """Best-effort cleanup of empty parents of recorded payload files.
+    Runtime-created directories and mounted filesystems are left alone."""
+    dirs = set()
+    for dest in files:
+        try:
+            safe_dest(dest, roots)
+        except Refused:
             continue
-        for d, _, _ in sorted(os.walk(top), key=lambda w: -len(w[0])):
-            if not os.path.islink(d) and not os.listdir(d) and (d != top or root.startswith(APP_DIR + "/")):
-                os.rmdir(d)
+        for d in parents(dest):
+            prefix = d + "/"
+            if not any(prefix.startswith(r) or
+                       (r.startswith(DRIVE) and prefix.lower().startswith(r.lower())) for r in roots):
+                break
+            if prefix.lower() in (r.lower() for r in roots if r.startswith(DRIVE)):
+                break  # keep the owner's drive folder
+            dirs.add(d)
+    for d in sorted(dirs, key=lambda path: -len(path)):
+        path = sysp(d)
+        if os.path.islink(path) or any(os.path.islink(sysp(p)) for p in parents(d)):
+            continue
+        if any(os.path.ismount(sysp(p)) for p in (d, *parents(d))
+               if any((p + "/").startswith(r) for r in roots)):
+            continue
+        try:
+            os.rmdir(path)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY, errno.ENOTDIR):
+                print("kept %s: %s" % (d, e), file=sys.stderr)
 
 
 def parents(p):
@@ -547,7 +566,7 @@ def remove(app_id):
     roots = record_roots(app_id, old)
     for dest, digests in recorded(old).items():
         delete_file(dest, digests, roots)
-    prune(roots)
+    prune(roots, recorded(old))
     homes = {old.get("home"), old.get("old_home")} - {None}
     if homes:
         write_atomic(APPS, "\n".join(l for l in home_lines() if l not in homes) + "\n")

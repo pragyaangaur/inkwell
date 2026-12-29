@@ -6,7 +6,9 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#ifndef DIR_NOTES
 #define DIR_NOTES "/mnt/us/notes"
+#endif
 #define MAXTEXT 16384
 
 typedef struct { char file[64], title[96], preview[160]; time_t mtime; } note;
@@ -93,66 +95,107 @@ static void draw_list(void) {
 /* ---- the editor ------------------------------------------------------------------ */
 
 static char text_buf[MAXTEXT];
-static int text_len;
+static editor ed;
 #define ED_Y 170
+#define ED_TOP (ED_Y + 10)
 #define ED_PX 40
 #define ED_LINE 54
+#define MAXROWS 40
 static rect del_btn;
 
-typedef struct { int y, count, max_lines; char last[512]; } wrapctx;
-static void emit_line(const char *s, int n, void *v) {
-    wrapctx *c = v;
-    n = n < (int)sizeof c->last - 1 ? n : (int)sizeof c->last - 1;
-    memcpy(c->last, s, n);
-    c->last[n] = 0;
-    c->count++;
-    text(&f_ui, ED_PX, MARGIN, c->y, c->last, BLACK);
-    c->y += ED_LINE;
+/* Where each line begins and how long it is, as wrapped on the screen. */
+static short line_at[MAXTEXT + 1], line_len[MAXTEXT + 1];
+static int nlines, top_line; /* top_line: the first on the screen */
+static void add_line(const char *s, int n, void *v) {
+    (void)v;
+    line_at[nlines] = s - text_buf;
+    line_len[nlines++] = n;
+}
+static int rows_shown(void) {
+    int n = (kb_line() - 40 - ED_TOP) / ED_LINE;
+    return n < MAXROWS ? n : MAXROWS;
+}
+static int caret_line(void) {
+    int i = nlines - 1;
+    while (i > 0 && line_at[i] > ed.at) i--;
+    return i;
+}
+/* Wraps the text again and scrolls so that the cursor is on the screen. */
+static void lay_out(void) {
+    nlines = 0;
+    text_wrap(&f_ui, ED_PX, text_buf, W - 2 * MARGIN, add_line, 0);
+    if (!ed.len || text_buf[ed.len - 1] == '\n') add_line(text_buf + ed.len, 0, 0);
+    int rows = rows_shown(), at = caret_line();
+    if (top_line > nlines - rows) top_line = nlines - rows;
+    if (top_line < 0) top_line = 0;
+    if (top_line > at) top_line = at;
+    if (top_line < at - rows + 1) top_line = at - rows + 1;
 }
 
-/* Skips the first n wrapped lines of s, wrapping the same way text_wrap does. */
-static const char *skip_lines(const char *s, int n, int w) {
-    while (n-- > 0 && *s) {
-        const char *p = s, *brk = 0;
-        int lw = 0;
-        while (*p && *p != '\n') {
-            const char *q = p;
-            int cw = glyph_get(&f_ui, ED_PX, utf8_next(&q))->adv;
-            if (lw + cw > w && p > s) break;
-            if (*p == ' ') brk = p;
-            lw += cw;
-            p = q;
-        }
-        const char *end = (*p && *p != '\n' && brk) ? brk : p;
-        s = end + ((*end == ' ' || *end == '\n') ? 1 : 0);
+/* What each row shows, so that only the rows that changed are drawn: a whole
+ * page takes far longer than the time between two letters. */
+static unsigned row_shows[MAXROWS];
+static unsigned row_now(int i) {
+    if (i >= nlines) return 1;
+    int a = line_at[i], b = a + line_len[i], s0 = edit_a(&ed), s1 = edit_b(&ed);
+    unsigned h = 2166136261u;
+    for (int k = a; k < b; k++) h = (h ^ (unsigned char)text_buf[k]) * 16777619u;
+    int more[3] = {i == caret_line() ? ed.at - a : -1, s1 > a && s0 < b ? (s0 > a ? s0 - a : 0) : -1, s1 > a && s0 < b ? (s1 < b ? s1 - a : b - a) : -1};
+    for (int k = 0; k < 3; k++) h = (h ^ (unsigned)(more[k] + 1)) * 16777619u;
+    return h;
+}
+/* Draws the rows that changed, and those from r0 to r1 in any case. The rows
+ * it drew are then from r0 to r1; there are none if r0 is past r1. */
+static void draw_rows(int *r0, int *r1) {
+    int rows = rows_shown(), a = rows, b = -1;
+    for (int r = 0; r < rows; r++) {
+        int i = top_line + r, y = ED_TOP + r * ED_LINE;
+        unsigned now = row_now(i);
+        if (now == row_shows[r] && (r < *r0 || r > *r1)) continue;
+        row_shows[r] = now;
+        fill(0, y, W, ED_LINE, WHITE);
+        if (i < nlines) edit_line(&ed, line_at[i], line_at[i] + line_len[i], 0, ED_PX, MARGIN, y, ED_LINE, i == caret_line());
+        if (r < a) a = r;
+        b = r;
     }
-    return s;
+    *r0 = a;
+    *r1 = b;
 }
 
-/* Where draw_text_area last put the caret's line, and how many lines it
- * scrolled off the top, so the editor can redraw just the lines typing
- * changed. */
-static int caret_y, lines_hidden;
-
-/* Draws the text so its end (where typing happens) is always on screen, with
- * a caret after the last character. */
-static void draw_text_area(void) {
-    int top = ED_Y + 10, bottom = KB_TOP - 40, max_lines = (bottom - top) / ED_LINE, w = W - 2 * MARGIN;
-    fill(0, top, W, bottom - top + 10, WHITE);
-    int newline_end = text_len && text_buf[text_len - 1] == '\n';
-    int total = text_wrap(&f_ui, ED_PX, text_buf, w, 0, 0) + newline_end;
-    const char *start = skip_lines(text_buf, total - max_lines, w);
-    wrapctx c = {top, 0, max_lines, ""};
-    text_wrap(&f_ui, ED_PX, start, w, emit_line, &c);
-    int cx = MARGIN, cy = top;
-    if (c.count) {
-        cy = top + (c.count - 1) * ED_LINE;
-        cx = MARGIN + text_width(&f_ui, ED_PX, c.last);
+/* The place in line i that is nearest to x. */
+static int place_near(int i, int x) {
+    if (i < 0) return 0;
+    if (i >= nlines) return ed.len;
+    int p = line_at[i], end = p + line_len[i], at = 0;
+    if (i + 1 < nlines && line_at[i + 1] == end) end = edit_prev(&ed, end); /* its end belongs to the next line */
+    while (p < end) {
+        int k = edit_next(&ed, p), w = edit_width(&ed, p, k, 0, ED_PX);
+        if (at + w / 2 >= x) break;
+        at += w;
+        p = k;
     }
-    if (newline_end) { cx = MARGIN; cy += c.count ? ED_LINE : 0; }
-    fill(cx + 3, cy + 4, 4, ED_LINE - 6, BLACK);
-    caret_y = cy;
-    lines_hidden = total > max_lines ? total - max_lines : 0;
+    return p;
+}
+/* The keys that need to know the lines. edit_key has the others. */
+static int note_key(int c, int mods) {
+    static int goal = -1; /* where up and down aim for, through shorter lines */
+    int shift = mods & MOD_SHIFT, i = caret_line(), by = 0;
+    if (mods & (MOD_CTRL | MOD_ALT)) c = c == HK_ENTER ? K_NONE : c;
+    else if (c == HK_HOME) { goal = -1; return edit_move(&ed, line_at[i], shift); }
+    else if (c == HK_END) { goal = -1; return edit_move(&ed, place_near(i, 1 << 20), shift); }
+    else if (c == HK_UP) by = -1;
+    else if (c == HK_DOWN) by = 1;
+    else if (c == HK_PGUP) by = 1 - rows_shown();
+    else if (c == HK_PGDN) by = rows_shown() - 1;
+    if (by) {
+        if (goal < 0) goal = edit_width(&ed, line_at[i], ed.at, 0, ED_PX);
+        if (by < -1 && i + by < 0) by = -i;
+        if (by > 1 && i + by >= nlines) by = nlines - 1 - i;
+        return edit_move(&ed, place_near(i + by, goal), shift);
+    }
+    goal = -1;
+    if (c == HK_ENTER) return edit_insert(&ed, "\n", 1, EDIT_OTHER);
+    return edit_key(&ed, c, mods, 0);
 }
 
 static void editor_frame(void) {
@@ -161,17 +204,18 @@ static void editor_frame(void) {
     pill(del_btn, "Delete", 0);
     kb_enter_label = "return";
     kb_shift = kb_sym = 0;
-    kb_draw();
-    draw_text_area();
+    if (kb_visible()) kb_draw();
+    lay_out();
+    draw_rows(&(int){0}, &(int){MAXROWS});
 }
 
 /* Returns 0 when the note is safely on the drive. */
 static int save(const char *file) {
     char path[160];
     snprintf(path, sizeof path, DIR_NOTES "/%s", file);
-    if (text_len == 0) { unlink(path); sync(); return 0; }
+    if (ed.len == 0) { unlink(path); sync(); return 0; }
     FILE *f = save_begin(path);
-    if (f) fwrite(text_buf, 1, text_len, f);
+    if (f) fwrite(text_buf, 1, ed.len, f);
     return save_end(f, path, 1);
 }
 
@@ -188,28 +232,40 @@ static void save_or_warn(const char *file) {
 #define AUTOSAVE_S 20
 
 /* Edits a note in place. A NULL file starts a new one. */
-static void edit(const char *file) {
+static void edit_note(const char *file) {
     char name[64];
     if (file) snprintf(name, sizeof name, "%s", file);
     else {
         time_t now = time(0);
         strftime(name, sizeof name, "note-%Y%m%d-%H%M%S.txt", localtime(&now));
     }
-    text_len = 0;
     char path[160];
     snprintf(path, sizeof path, DIR_NOTES "/%s", name);
     FILE *f = file ? fopen(path, "r") : 0;
-    if (f) { text_len = fread(text_buf, 1, MAXTEXT - 1, f); fclose(f); }
-    text_buf[text_len] = 0;
+    int len = 0;
+    if (f) { len = fread(text_buf, 1, MAXTEXT - 1, f); fclose(f); }
+    text_buf[len] = 0;
+    edit_end(&ed);
+    edit_begin(&ed, text_buf, MAXTEXT, 1);
+    top_line = 0;
     editor_frame();
     flip();
-    int dirty = 0, unsaved = 0, area_top = ED_Y + 10, area_h = KB_TOP - 30 - area_top;
-    /* the lines typing changed since the last pause: from where the caret
-     * was then to wherever it has been since */
-    int band0 = caret_y, band1 = caret_y, hidden0 = lines_hidden;
+    /* stale: changed, and not drawn yet. dirty: drawn, but only in black and
+     * white, in the rows from band0 to band1. */
+    int stale = 0, dirty = 0, unsaved = 0, band0 = MAXROWS, band1 = -1;
     time_t saved_at = time(0);
     for (;;) {
-        event e = input_wait(dirty ? 700 : unsaved ? AUTOSAVE_S * 1000 : -1);
+        if (stale && !events_waiting()) { /* letters that came together are drawn together */
+            int r0 = MAXROWS, r1 = -1;
+            lay_out();
+            draw_rows(&r0, &r1);
+            if (r0 <= r1) type_frame(0, ED_TOP + r0 * ED_LINE, W, (r1 - r0 + 1) * ED_LINE);
+            if (r0 < band0) band0 = r0;
+            if (r1 > band1) band1 = r1;
+            stale = 0;
+            dirty = 1;
+        }
+        event e = input_wait(dirty ? type_pause_ms() + 100 : unsaved ? AUTOSAVE_S * 1000 : -1);
         if (unsaved && (e.type == EV_NONE || time(0) - saved_at >= AUTOSAVE_S) && time(0) - saved_at >= 5) {
             /* a pause in typing, or long enough since the last save (at most
              * one save every 5 s, to spare the flash) */
@@ -217,44 +273,52 @@ static void edit(const char *file) {
             saved_at = time(0);
         }
         if (e.type == EV_NONE) {
-            if (dirty) {
-                draw_text_area();
-                /* all of it if the text scrolled, otherwise just those lines */
-                if (!advanced_display() || lines_hidden != hidden0) type_settle(0, area_top, W, area_h);
-                else type_settle(0, band0 - 4, W, band1 - band0 + ED_LINE + 8);
-                band0 = band1 = caret_y;
-                hidden0 = lines_hidden;
-                dirty = 0;
+            if (dirty && band0 <= band1) {
+                if (!advanced_display()) { band0 = 0; band1 = rows_shown() - 1; }
+                draw_rows(&band0, &band1);
+                type_settle(0, ED_TOP + band0 * ED_LINE, W, (band1 - band0 + 1) * ED_LINE);
             }
+            band0 = MAXROWS;
+            band1 = -1;
+            dirty = 0;
             continue;
         }
         if (e.type == EV_POWER) { save_or_warn(name); return; }
         if (e.type == EV_DOWN) {
             if (hit(back_btn, e.x, e.y)) press_on(back_btn);
             else if (hit(del_btn, e.x, e.y)) press_on(del_btn);
-            else kb_down(e.x, e.y);
+            else if (kb_visible()) kb_down(e.x, e.y);
             continue;
         }
-        if (e.type != EV_TAP) continue;
-        if (hit(back_btn, e.x, e.y)) { press_forget(); save_or_warn(name); return; }
-        if (hit(del_btn, e.x, e.y)) { press_forget(); text_len = 0; save_or_warn(name); return; }
-        int c = kb_tap(e.x, e.y);
-        if (c == K_NONE) continue;
-        if (c == K_BACK) {
-            while (text_len > 0 && (text_buf[text_len - 1] & 0xC0) == 0x80) text_len--;
-            if (text_len > 0) text_len--;
-        } else if (c == K_ENTER) {
-            if (text_len < MAXTEXT - 1) text_buf[text_len++] = '\n';
-        } else if (c > 0 && text_len < MAXTEXT - 1) {
-            text_buf[text_len++] = (char)c;
+        if (e.type != EV_TAP && e.type != EV_KEYPRESS && e.type != EV_KEYBOARD) continue;
+        int tap = e.type == EV_TAP;
+        if (tap ? hit(back_btn, e.x, e.y) : e.type == EV_KEYPRESS && e.x == HK_ESC) { press_forget(); save_or_warn(name); return; }
+        /* A tap on the text brings the on-screen keyboard back, or puts it away. */
+        if (e.type == EV_KEYBOARD || (tap && keyboards() && e.y > ED_TOP && e.y < kb_line() - 30)) {
+            kb_forced = tap && !kb_forced;
+            press_forget();
+            editor_frame();
+            flip();
+            band0 = MAXROWS;
+            band1 = -1;
+            stale = dirty = 0;
+            continue;
         }
-        text_buf[text_len] = 0;
-        draw_text_area();
-        type_frame(0, area_top, W, area_h);
-        if (caret_y < band0) band0 = caret_y;
-        if (caret_y > band1) band1 = caret_y;
-        dirty = unsaved = 1;
+        if (tap && hit(del_btn, e.x, e.y)) { press_forget(); ed.len = 0; save_or_warn(name); return; }
+        int c = !tap ? e.x : kb_visible() ? kb_tap(e.x, e.y) : K_NONE;
+        if (c == K_NONE) continue;
+        if (stale) lay_out(); /* up and down need the lines as they are now */
+        int did = note_key(c == K_BACK ? HK_BACK : c == K_ENTER ? HK_ENTER : c, tap ? 0 : e.y);
+        if (did) stale = 1;
+        if (did == EDIT_CHANGED) unsaved = 1;
     }
+}
+
+static void edit(const char *file) {
+    want_keys = 1;
+    kb_forced = 0;
+    edit_note(file);
+    want_keys = 0;
 }
 
 int main(void) {

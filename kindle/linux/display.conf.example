@@ -6,3 +6,9 @@
 # pages still show through, raise it for fewer flashes. 1 flashes every page.
 # Left out, it is 6 on the Paperwhite 4 and 8 on the Paperwhite 3.
 #full_refresh_pages = 4
+
+# Write one line for each screen update to /tmp/refresh.log: the app, why it
+# flashed (full, first-page, periodic) or stayed partial, the region and the
+# waveform. Use it to find which update left a ghost behind. It holds no text
+# from the screen, stops at 512 KB, and is gone after a restart.
+#refresh_log = yes

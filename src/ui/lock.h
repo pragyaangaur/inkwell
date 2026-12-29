@@ -181,7 +181,7 @@ static void pad_wait_message(long until) {
  * power button sleeps as anywhere else. Returns 1 for OK, 0 for back, and -1
  * when the lock screen should sleep again: the power button, or a minute
  * without a touch. Until mono_ms() reaches until, the keys are off. */
-static int keypad(const char *title, const char *msg, char *code, int settings, long until) {
+static int keypad_run(const char *title, const char *msg, char *code, int settings, long until) {
     int n = 0, off = mono_ms() < until;
     long touched = mono_ms();
     code[0] = 0;
@@ -214,15 +214,18 @@ static int keypad(const char *title, const char *msg, char *code, int settings, 
             continue;
         }
         touched = mono_ms();
-        int key = -1;
-        for (int i = 0; i < 12; i++) if (hit(pad_key(i), e.x, e.y)) key = i;
+        int key = -1, typed = e.type == EV_KEYPRESS;
+        for (int i = 0; i < 12; i++)
+            if (!typed ? hit(pad_key(i), e.x, e.y) : i != PAD_OK && i != PAD_DEL && e.x == pad_labels[i][0]) key = i;
+        if (typed && e.x == HK_ENTER) key = PAD_OK;
+        if (typed && e.x == HK_BACK) key = PAD_DEL;
         if (e.type == EV_DOWN) {
             if (settings && hit(back_btn, e.x, e.y)) press_on(back_btn);
             else if (key >= 0 && !off) press_on(pad_key(key));
             continue;
         }
-        if (e.type != EV_TAP) continue;
-        if (settings && hit(back_btn, e.x, e.y)) { press_forget(); return 0; }
+        if (e.type != EV_TAP && !typed) continue;
+        if (settings && (typed ? e.x == HK_ESC : hit(back_btn, e.x, e.y))) { press_forget(); return 0; }
         press_off();
         if (key < 0 || off) continue;
         if (key == PAD_OK) {
@@ -234,6 +237,13 @@ static int keypad(const char *title, const char *msg, char *code, int settings, 
         pad_dots(n);
         refresh(0, PAD_DOTS_Y - 40, W, 80, WF_GL16, 0, 0);
     }
+}
+static int keypad(const char *title, const char *msg, char *code, int settings, long until) {
+    int had = want_keys;
+    want_keys = 1;
+    int r = keypad_run(title, msg, code, settings, until);
+    want_keys = had;
+    return r;
 }
 
 #endif

@@ -138,6 +138,12 @@ static void icon_gear(float cx, float cy, float s) {
     }
 }
 
+static void icon_search(float cx, float cy, float s) {
+    float t = s * 0.06f, r = s * 0.2f, c = s * 0.06f;
+    ring(cx - c, cy - c, r, t * 1.6f, BLACK);
+    line(cx - c + r * 0.8f, cy - c + r * 0.8f, cx + s * 0.28f, cy + s * 0.28f, t * 2.6f, BLACK);
+}
+
 static void icon_drop(float cx, float cy, float s) {
     float r = s * 0.24f;
     float tipy = cy - s * 0.4f;
@@ -219,6 +225,14 @@ static void icon_touchpad(float cx, float cy, float s) {
     disc(cx + w * 0.12f, y + h * 0.34f, s * 0.07f, BLACK);
 }
 
+/* A keyboard: two rows of keys above the space bar. */
+static void icon_keyboard(float cx, float cy, float s) {
+    float t = s * 0.06f, w = s * 0.8f, h = s * 0.5f, x = cx - w / 2, y = cy - h / 2;
+    rrect_line(x, y, w, h, s * 0.08f, t, BLACK);
+    for (int i = 0; i < 8; i++) disc(x + w * (0.2f + 0.2f * (i % 4)), y + h * (i < 4 ? 0.28f : 0.5f), s * 0.035f, BLACK);
+    line(x + w * 0.3f, y + h * 0.74f, x + w * 0.7f, y + h * 0.74f, t, BLACK);
+}
+
 /* The black knight from the chess font. */
 static void icon_knight(float cx, float cy, float s) { glyph_center(&f_chess, (int)(s * 1.1f), 0x265E, cx, cy, BLACK); }
 
@@ -291,6 +305,7 @@ static void icon(const char *name, float cx, float cy, float s) {
     else if (!strcmp(name, "calendar")) icon_calendar(cx, cy, s);
     else if (!strcmp(name, "shelf")) icon_shelf(cx, cy, s);
     else if (!strcmp(name, "touchpad")) icon_touchpad(cx, cy, s);
+    else if (!strcmp(name, "keyboard")) icon_keyboard(cx, cy, s);
     else icon_drop(cx, cy, s);
 }
 

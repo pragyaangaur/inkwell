@@ -14,6 +14,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <linux/netlink.h>
+
+/* Feed kernel messages through a datagram pair so poll and the nonblocking
+ * drain work as on device. Only the sender address is simulated. */
+static int sender;
+static ssize_t fixture_recvfrom(int fd, void *buf, size_t n, int flags, struct sockaddr *a, socklen_t *len) {
+    struct sockaddr_nl from = {.nl_family = AF_NETLINK, .nl_pid = sender};
+    memcpy(a, &from, sizeof from);
+    *len = sizeof from;
+    return recv(fd, buf, n, flags);
+}
+#define recvfrom fixture_recvfrom
 
 static char wifi_flag[512], awake_flag[512], power_state[512], battery_log[512], capacity[512];
 #define SSH_WIFI_FLAG wifi_flag
@@ -36,6 +49,7 @@ static int fixture_ioctl(int, unsigned long, ...);
 #define ioctl fixture_ioctl
 #include "../ui/ui.h"
 #undef ioctl
+#undef recvfrom
 
 static int fixture_ioctl(int fd, unsigned long request, ...) { (void)fd; (void)request; return 0; }
 
@@ -386,6 +400,50 @@ static void sleep_screen(const char *dir) {
     unlink(sleep_conf);
 }
 
+static int sleeps;
+static void count_sleep(void) { sleeps++; }
+
+static void send_cover(int fd, const char *data, size_t n) {
+    if (write(fd, data, n) != (ssize_t)n) exit(2);
+}
+
+static void cover_test(void) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, pair)) exit(2);
+    coverfd = pair[0];
+    static const char shut[] = "online@/devices/virtual/misc/hall\0HALLSENSOR=closed";
+    static const char open[] = "offline@/devices/virtual/misc/hall\0HALLSENSOR=opened";
+    void (*saved)(void) = idle_hook;
+    idle_hook = count_sleep;
+    sender = 42;
+    send_cover(pair[1], shut, sizeof shut);
+    check(input_wait(0).type == EV_NONE && !sleeps, "ignore a userspace sender");
+    sender = 0;
+    send_cover(pair[1], shut, 9);
+    send_cover(pair[1], "online@/devices/virtual/misc/hall2", sizeof "online@/devices/virtual/misc/hall2");
+    check(input_wait(0).type == EV_NONE && !sleeps, "ignore partial and unrelated events");
+    send_cover(pair[1], shut, sizeof shut);
+    send_cover(pair[1], open, sizeof open);
+    check(input_wait(0).type == EV_NONE && !sleeps, "ignore a close already followed by an open");
+    send_cover(pair[1], shut, sizeof shut);
+    check(input_wait(0).type == EV_NONE && sleeps == 1, "close sleeps without sending an app the power key");
+    send_cover(pair[1], shut, sizeof shut);
+    check(!wait_for_power(10), "closing the cover during sleep does not wake");
+    send_cover(pair[1], open, sizeof open);
+    check(wait_for_power(100), "opening the cover wakes a waiting sleep screen");
+    idle_hook = 0;
+    send_cover(pair[1], shut, sizeof shut);
+    check(input_wait(0).type == EV_POWER, "lock and Dashboard handle their own sleep");
+    idle_hook = saved;
+    char log[512];
+    send_cover(pair[1], open, sizeof open);
+    sleep_once(log, sizeof log);
+    check(!log[0], "opening while drawing cancels a pending suspend");
+    close(pair[0]);
+    close(pair[1]);
+    coverfd = -1;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     snprintf(wifi_flag, sizeof wifi_flag, "%s/ssh-wifi", argv[1]);
@@ -402,6 +460,7 @@ int main(int argc, char **argv) {
     keyfd = press[0];
     char log[512], state[64];
 
+    cover_test();
     double t = sleep_once(log, sizeof log);
     get(power_state, state, sizeof state);
     check(!strcmp(state, "mem\n"), "without the flags it suspends");

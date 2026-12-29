@@ -1,0 +1,21 @@
+inkwell-app 1
+id bluetooth
+name Bluetooth
+version 2
+editions common pw4
+boards pw4
+source https://github.com/stanica/inkwell/tree/13aea0a0fa55418a1e55336f6b0a8d17a15c04bd
+provenance bluetooth, btchip: src/bluetooth/*.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); bt: as committed; uhid-360278.ko: the kernel's own driver, built with src/bluetooth/uhid/build.sh. Release bluetooth-2 on stanica/inkwell.
+licence MIT; uhid-360278.ko is GPL-2.0-or-later
+needs inkwell An Inkwell with connected keyboard support. Without it a keyboard pairs, but types nothing.
+needs firmware Kindle firmware 5.12.4. On any other the app says so, and downloads, loads and starts nothing.
+needs driver Loads a kernel driver for Bluetooth low-energy keyboards. It stays loaded until the Kindle restarts.
+needs download Gets BlueZ from Alpine Linux's signed packages when you tap Download in the app. Their hashes are not in this listing.
+needs radio Turns the Kindle's Bluetooth chip on, and off again while it sleeps. What that costs in battery is not measured.
+needs removal Tap Remove download in the app first. Removing only the app here leaves BlueZ and the pairings in its folder.
+needs root Runs as root, like every Inkwell app.
+file /usr/local/apps/bluetooth/bluetooth 755 f6b7e18693910c41e6db4d26861930d16bd43c4c289d2497ac6ff555dfa39549 https://github.com/stanica/inkwell/releases/download/bluetooth-2/bluetooth
+file /usr/local/apps/bluetooth/bt 755 c3a4877e428e66dc4c0556457b15360022262cbfe2eaa6668e24113565e29b4e https://github.com/stanica/inkwell/releases/download/bluetooth-2/bt
+file /usr/local/apps/bluetooth/btchip 755 e0f0dcbcae32166bf4cd6774f3a0b48574913a94cae3aaed8f6765e7badcfbdf https://github.com/stanica/inkwell/releases/download/bluetooth-2/btchip
+file /usr/local/apps/bluetooth/uhid-360278.ko 644 631115f6fc70a45c7252d285d3cd7b9ccd56c2aaa6953284cd00ca97744b0215 https://github.com/stanica/inkwell/releases/download/bluetooth-2/uhid-360278.ko
+home Bluetooth|keyboard|/usr/local/apps/bluetooth/bluetooth

@@ -2,11 +2,11 @@
 
 **A prototype, not reviewed by Inkwell.** Firefox's own page sandbox is off, because the Kindle's kernel can't do it, and that kernel has known holes. A page that breaks into Firefox could take over the Kindle. Read [Isolation](#isolation) before you install it.
 
-Real Firefox ESR on the Kindle. The app draws the address bar, the keyboard, the start screen and the page, which scrolls under the finger. Firefox runs behind it without a screen and hands it pictures of the page. Not made or endorsed by Mozilla.
+Real Firefox ESR on the Kindle. The app draws the address bar, the keyboard, the start screen and the page, which scrolls under the finger. Firefox runs behind it without a screen and hands it pictures of the page, so a video plays but shows as a few still frames. Not made or endorsed by Mozilla.
 
 ## Source
 
-- Commit: [stanica/inkwell@ec34fab](https://github.com/stanica/inkwell/tree/ec34fabfb6ba72ab36b87ab11f71b28b53bb198f), folder `src/firefox`:
+- Commit: [stanica/inkwell@b42f5c5](https://github.com/stanica/inkwell/tree/b42f5c52b0fd011dd50d65118501e725dd7c32ad), folder `src/firefox`:
   - `firefox.c`: the app
   - `engine`: a shell script that downloads, updates, starts and deletes Firefox
   - `user.js`: Firefox's settings
@@ -24,7 +24,7 @@ tools/in-alpine.sh 'QUICK_ONLY=1 tools/fetch.sh && mkdir -p out && tools/kcc -It
 
 The toolchain is alpine:3.24 with clang 22.1.3 and musl 1.2.6-r3. The two drivers come from `src/firefox/zram/build.sh /tmp/zram`, on x86-64 Linux with make, clang, bc and perl. Both builds give the files in the manifest, which has every hash. The other files are not built.
 
-Assets: [release firefox-3](https://github.com/stanica/inkwell/releases/tag/firefox-3).
+Assets: [release firefox-4](https://github.com/stanica/inkwell/releases/tag/firefox-4).
 
 ## What it installs and uses
 
@@ -64,13 +64,14 @@ Don't use it for accounts that matter.
 
 ## Tests
 
-Kindle Paperwhite 4, firmware 5.12.4, on Inkwell 1.9.0-beta.9 unless it says otherwise.
+Kindle Paperwhite 4, firmware 5.12.4, on Inkwell 1.9.0-beta.9.
 
-- **This release's files,** copied in by hand: opened three times (19 seconds after a restart, then 11 and 9), loaded a page and closed, with both drivers on while it was open and off afterwards.
-- **Version 3 features,** in an earlier build of the same source: Light pages, Back, and typing with a Bluetooth keyboard. Wikipedia opened 28 seconds after Google with the drivers; without them it wasn't done after 75.
-- **Version 2,** not repeated: the isolation above, checked from Firefox's own user; a fresh install and delete; moving from version 1; and, on a full beta.10 image with #59, an Inkwell update and rollback.
-- Reddit is slow: about 30 seconds to its first post.
+- **This release's files,** copied in by hand: started in 8 seconds without rights and with both drivers on, showed a heavy web chat's messages about 80 seconds after the tap, and closed with nothing left running.
+- **The same scripts, with the app built together with #59:** started in 9 to 20 seconds. Firefox's user was refused by SSH on the Kindle, where root got through. An update to a new file took 3½ minutes and kept the profile; with nothing newer it takes 9 seconds. Sleep and waking.
+- **On a PC, with Firefox for x86-64:** a process that left Firefox's group, the USB network, a failed update and one that was cut off, misleading addresses, and what is turned off.
+- **Earlier versions,** not repeated: a fresh install and delete, moving from version 1, Light pages, a Bluetooth keyboard, and an Inkwell update and rollback.
+- An AI model reviewed this app's source for security, and version 4 follows from that. It doesn't replace a review by a person.
 
-It suspends but does not hibernate, until it is rebuilt after #59.
+If Firefox is closed while it downloads its daily security lists, it takes 20 seconds to end, and opening it again waits for that. It suspends but does not hibernate, until it is rebuilt after #59.
 
-**Not tested:** a full beta.11 image, installing this version from the catalog on a Kindle, battery use, an update to a newer Firefox, and losing power during an install or move.
+**Not tested:** a full beta.13 image, installing this version from the catalog on a Kindle, battery use, and a real power cut during an install, update or move.

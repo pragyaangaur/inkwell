@@ -1,7 +1,8 @@
 /* Host regression test: when refresh() turns an update into a full flash.
  * Every partial update counts towards the periodic flash, whoever sends it,
  * and only a big grey update becomes the flash. RAM framebuffer, mocked
- * ioctl and display.conf. Usage: flash <pw4 0|1> <expected pages> [conf] */
+ * ioctl and display.conf.
+ * Usage: flash <pw4 0|1> <expected pages> [conf] [pw4 release 0|1] [log 0|1] */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <stdarg.h>
@@ -19,10 +20,13 @@ static int fixture_ioctl(int, unsigned long, ...);
 #undef fopen
 
 static const char *conf;
+static char log_path[64];
 static int sends, flashes;
 static struct mxcfb_rect region;
 
 static FILE *fixture_fopen(const char *path, const char *mode) {
+    if (!strcmp(path, REFRESH_LOG) && !strcmp(mode, "a")) return fopen(log_path, mode);
+    if (!strcmp(path, "/proc/self/comm")) return fopen(path, mode); /* app_name() for the log */
     assert(!strcmp(path, DISPLAY_CONF) && !strcmp(mode, "r"));
     return conf ? fmemopen((void *)conf, strlen(conf), "r") : NULL;
 }
@@ -63,12 +67,31 @@ static int flashed(int x, int y, int w, int h, int wf) {
     return flashes > before && full_screen;
 }
 
+/* refresh_log is off unless display.conf turns it on, and then has one line
+ * per update sent, each with its region and no screen contents. */
+static void check_log(int expect_log) {
+    FILE *f = fopen(log_path, "r");
+    char line[160], first[160] = "";
+    int lines = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (!lines++) strcpy(first, line);
+    if (f) fclose(f);
+    unlink(log_path);
+    if (!expect_log) { check(!f, "refresh_log stays off"); return; }
+    check(lines == sends, "refresh_log has a line for each update");
+    check(strstr(first, app_name()) && strstr(first, " wf "), "a log line names the app and the waveform");
+    check(!advanced_display() || strstr(first, " first-page 1072x1448+0+0 "), "the first page's flash says why");
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 3);
     board_is_pw4 = atoi(argv[1]);
     int every = atoi(argv[2]);
     conf = argc > 3 ? argv[3] : NULL;
     pw4_release = argc > 4 ? atoi(argv[4]) : 1;
+    int expect_log = argc > 5 && atoi(argv[5]);
+    snprintf(log_path, sizeof log_path, "/tmp/flash-refresh-%d.log", (int)getpid());
+    unlink(log_path);
     W = 1072; H = 1448; PITCH = 1088;
     fb = calloc((size_t)PITCH, H);
     assert(fb);
@@ -80,6 +103,7 @@ int main(int argc, char **argv) {
         for (int i = 1; i < every; i++) { flip(); check(!flashes, "legacy flip stays partial"); }
         flip();
         check(flashes == 1, "legacy flip clears at the original interval");
+        check_log(expect_log);
         free(fb);
         printf("PASS common display policy on %s\n", board_name());
         return 0;
@@ -118,6 +142,7 @@ int main(int argc, char **argv) {
     check(flashed(0, 0, W, H, WF_GC16), "the first page after another app flashes");
     check(every == 1 || !flashed(0, 0, W, H, WF_GC16), "and only the first");
 
+    check_log(expect_log);
     free(fb);
     printf("PASS mocked %s, every %d: %u checks; no physical device validation\n", board_name(), every, checks);
     return 0;
