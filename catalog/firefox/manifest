@@ -7,13 +7,13 @@ boards pw4
 source https://github.com/stanica/inkwell/tree/ec34fabfb6ba72ab36b87ab11f71b28b53bb198f
 provenance firefox: src/firefox/firefox.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); the .ko files: the kernel's own drivers, built with src/firefox/zram/build.sh; the other files as committed in src/firefox. Release firefox-3 on stanica/inkwell.
 licence MIT; zram-360278.ko and zsmalloc-360278.ko are GPL-2.0
-needs sandbox Firefox's own page sandbox is OFF: the Kindle's kernel can't do it. A page that breaks into Firefox could read its logins and history, and reach your network. Don't use it for accounts that matter.
+needs sandbox Firefox's own page sandbox is OFF: the Kindle's kernel can't do it. A page that breaks into Firefox could read its logins, reach your network and, through known holes in the kernel, take over the Kindle. Don't use it for accounts that matter.
 needs isolation Firefox runs as its own user with no privileges, and sees only its own files, five plain devices and its own processes. This is weaker than a sandbox.
 needs warnings Does not warn about phishing or malware sites.
 needs download Gets Firefox ESR (130 MB) from Alpine Linux's signed packages when you tap Download Firefox in the app. Their hashes are not in this listing.
-needs space Takes 800 MB of the drive, in one file. Needs 850 MB free to install. Updates to Firefox fit inside that file.
+needs space Takes 800 MB of the drive, in one file. Needs 850 MB free to install, and again for each update.
 needs removal Tap Delete Firefox in the app's settings, or delete the drive's firefox folder. Removing only the app here leaves Firefox and its logins in that folder.
-needs driver Loads two kernel drivers, only on firmware 5.12.4, that compress memory while it is open. To go without them, delete the two .ko files.
+needs driver Loads two kernel drivers, only on firmware 5.12.4, that compress memory while it is open and stay loaded until a restart. To go without them, delete the two .ko files.
 needs network Uses Wi-Fi for the pages you open, and for lists of trackers and revoked certificates.
 needs display Takes the screen and touch while open, and hands them back on exit.
 needs root The app runs as root, like every Inkwell app.

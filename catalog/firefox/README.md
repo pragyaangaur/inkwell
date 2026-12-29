@@ -1,6 +1,6 @@
 # Firefox
 
-**A prototype, not reviewed by Inkwell.** Firefox's own page sandbox is off, because the Kindle's kernel can't do it. Read [Isolation](#isolation) before you install it.
+**A prototype, not reviewed by Inkwell.** Firefox's own page sandbox is off, because the Kindle's kernel can't do it, and that kernel has known holes. A page that breaks into Firefox could take over the Kindle. Read [Isolation](#isolation) before you install it.
 
 Real Firefox ESR on the Kindle. The app draws the address bar, the keyboard, the start screen and the page, which scrolls under the finger. Firefox runs behind it without a screen and hands it pictures of the page. Not made or endorsed by Mozilla.
 
@@ -29,15 +29,15 @@ Assets: [release firefox-3](https://github.com/stanica/inkwell/releases/tag/fire
 ## What it installs and uses
 
 - 14 files in `/usr/local/apps/firefox/`, the home entry, and the folder `/mnt/us/firefox` on the drive.
-- **Firefox itself**, about 130 MB, which `apk` downloads from Alpine's signed packages when you tap Download Firefox. Their install scripts run as root inside Firefox's folder.
-- **Two kernel drivers**, `zram` and `zsmalloc`, only on firmware 5.12.4 and only while it is open. They compress memory to make room for heavy pages. Firefox runs without them if the two `.ko` files are deleted.
+- **Firefox itself**, about 130 MB, which `apk` downloads from Alpine's signed packages when you tap Download Firefox. Their install scripts run as root inside Firefox's folder. Firefox never updates itself: tap Update Firefox for security fixes. That makes a new file and moves your logins into it.
+- **Two kernel drivers**, `zram` and `zsmalloc`, only on firmware 5.12.4. They compress memory to make room for heavy pages while Firefox is open, and stay loaded, unused, until the Kindle restarts. Firefox runs without them if the two `.ko` files are deleted.
 - **Network:** the pages you open, and lists of trackers and revoked certificates. It does not warn about phishing or malware sites. Nothing listens on the network.
 - **uBlock Origin** is off and not included. Turning it on downloads it from addons.mozilla.org.
 - **Light pages** is off. Turning it on stops scripts on every page, for speed. Light at the top of a page turns them back on for that site.
 
 ## Storage and removal
 
-- Firefox, its logins and its history are in one 800 MB file, `/mnt/us/firefox/firefox.img`. Installing needs 850 MB free. Inkwell updates and rollbacks don't touch it.
+- Firefox, its logins and its history are in one 800 MB file, `/mnt/us/firefox/firefox.img`. Installing and updating each need 850 MB free. Inkwell updates and rollbacks don't touch it.
 - **From version 1:** opening the app moves the old Firefox there, logins included. It took just under 6 minutes.
 - **Removal:** Delete Firefox in the app's settings, or deleting the drive's `firefox` folder, removes all of it. `inkwell-apps remove` deletes only the app's own files.
 
@@ -47,10 +47,20 @@ The kernel has no namespaces, seccomp, cgroups or security module, so Firefox's 
 
 - Firefox runs as uid 1000 in a chroot mounted `nosuid,nodev`, with no capabilities and `no_new_privs`. The app itself runs as root.
 - It sees only its own processes, five plain devices and a few plain files in `/proc`. The serial number and the drivers' files are covered.
-- It can't change its own programs.
+- It can't reach the Kindle's own services, such as SSH, or a computer on the USB cable.
+- It has no rights to change its own programs. An update replaces them all.
+- When Firefox closes, everything its user still runs is ended.
+- WebGL, WebRTC, video, most audio and other parts an e-ink screen has no use for are off.
 - If any of this can't be set up, Firefox does not start.
 
-**What that leaves:** a page that breaks into Firefox could read its logins and history and reach the local network. The kernel is old, and a hole in it would get past all of this.
+**What that leaves:** a page that breaks into Firefox could
+
+- read everything in it: logins, history and what you type. All sites share one process, without the wall Firefox usually keeps between them (Fission).
+- reach other devices on your network.
+- change Firefox's profile, and so stay until you tap Delete Firefox.
+- **probably become root and take over the Kindle.** Amazon's published source for this kernel (4.1.15) lacks the fixes for CVE-2016-5195 (Dirty COW) and CVE-2016-0728, and attacks on both are public. Nothing in this app can fix that.
+
+Don't use it for accounts that matter.
 
 ## Tests
 
