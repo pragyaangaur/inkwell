@@ -47,6 +47,12 @@ set -f
 IFS=';'
 for p in \${FAIL_ON:-}; do case "\$call" in \$p) exit 1 ;; esac; done
 unset IFS
+case "\$call" in "dd if=$W/dev/zero"*)
+    if [ -n "\${ERASE_FAILS:-}" ] && [ -e "$W/awake" ]; then
+        echo x >> "$W/erases"
+        [ "\$(wc -l < "$W/erases")" -gt "\$ERASE_FAILS" ] || exit 1
+    fi ;;
+esac
 case "\$name" in
 blockdev | sync | hwclock) exit 0 ;;
 lsmod) cat "$W/modules"; exit 0 ;;
@@ -157,6 +163,47 @@ head -c 4096 "$W/working_buffer" > "$W/var/lib/hibernate/header"
 if hib clear; then fail "took a stock snapshot for its own"; fi
 cmp -s "$MISC" "$W/stock" || fail "a boot touched a stock snapshot"
 
+# What a cut left of writing or erasing our own header: cleared at the next
+# boot, wherever it was cut.
+{ cat "$W/header"; head -c 4096 /dev/zero; } | head -c 4096 > "$W/own"
+torn=0
+for at in 1 20 60 100 "$(($(stat -c %s "$W/header") - 1))"; do
+    for part in begin end; do
+        fresh
+        mkdir -p "$W/var/lib/hibernate"
+        cp "$W/own" "$W/var/lib/hibernate/header"
+        if [ $part = begin ]; then head -c "$at" "$W/own" | dd of="$MISC" conv=notrunc 2>/dev/null
+        else dd if="$W/own" of="$MISC" bs=1 skip="$at" seek="$at" count=$((512 - at)) conv=notrunc 2>/dev/null; fi
+        if header_empty; then fail "torn $part $at: nothing to clear"; fi
+        hib clear || fail "torn $part $at: not recognised"
+        header_empty && [ ! -e "$W/var/lib/hibernate/header" ] || fail "torn $part $at: not cleared"
+        # One byte of someone else's in it, and it stays.
+        cp "$W/own" "$W/var/lib/hibernate/header"
+        printf '#' | dd of="$MISC" bs=1 seek=700 conv=notrunc 2>/dev/null
+        cp "$MISC" "$W/stock"
+        if hib clear; then fail "torn $part $at: took a header with other data for its own"; fi
+        cmp -s "$MISC" "$W/stock" || fail "torn $part $at: touched a header with other data"
+        torn=$((torn + 1))
+    done
+done
+
+# The header can't be cleared on waking: tried again on the way out, and if
+# that fails too, its copy stays for the next boot.
+sed "s@^echo 0h > .*@&; touch $W/awake@" "$W/plain" > "$W/hibernate"
+fresh
+ERASE_FAILS=3 hib now || fail "a failed erase on waking: said it didn't hibernate"
+header_empty && [ ! -e "$W/var/lib/hibernate/header" ] || fail "a failed erase on waking: not tried again"
+restored "a failed erase on waking"
+rm "$W/awake" "$W/erases"
+fresh
+ERASE_FAILS=99 hib now || fail "a failing erase on waking: said it didn't hibernate"
+if header_empty; then fail "the erase didn't fail"; fi
+[ -s "$W/var/lib/hibernate/header" ] || fail "a failing erase on waking: forgot the header is ours"
+restored "a failing erase on waking"
+hib clear && header_empty || fail "a failing erase on waking: the next boot didn't clear it"
+rm "$W/awake" "$W/erases"
+cp "$W/plain" "$W/hibernate"
+
 # Each step failing: the drive that holds the waveform, each write, reading
 # the header back once it is there, and the copy of the header.
 failed=0
@@ -192,4 +239,4 @@ while :; do
     [ $cut -lt 100 ] || fail "never finished"
 done
 [ $cut -gt 15 ] && [ $left -gt 0 ] || fail "the power cuts missed the header ($cut, $left)"
-echo "hibernate: writes and restores, $failed failed steps and $((cut - 1)) power cuts ($left with a header): ok"
+echo "hibernate: writes and restores, $failed failed steps and $((cut - 1)) power cuts ($left with a header), $torn torn headers: ok"

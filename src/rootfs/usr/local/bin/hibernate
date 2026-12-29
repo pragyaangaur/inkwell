@@ -28,7 +28,7 @@ MISC=/dev/${DISK}p6
 WFM=/dev/${DISK}p2
 WB=/proc/eink/waveform/working_buffer
 WB_SIZE=3104512 # 1448 lines of 1072 pixels, 2 bytes each
-HEADER=4096     # sectors 0 to 7
+HEADER=4096     # sectors 0 to 7, of which only the first is used
 LOG=/var/log/own.log
 MINE=/var/lib/hibernate/header
 T=/tmp/hibernate
@@ -74,10 +74,17 @@ erase() {
     log "can't clear the header in $MISC"
     return 1
 }
+# Is it the header in $MINE, or what a power cut left of writing or erasing it:
+# each byte is either the one in $MINE or still zero.
+ours() {
+    flash
+    [ -s $MINE ] && [ "$(header | wc -c)" = $HEADER ] && [ "$(size $MINE)" = $HEADER ] &&
+        header | cmp -l - $MINE 2>/dev/null | awk '$2 + 0 { bad = 1 } END { exit bad }'
+}
 # Clears a header this script left. 1 if there is one it didn't write.
 clear_ours() {
     empty && { rm -f $MINE; return 0; }
-    [ -s $MINE ] && header | cmp -s - $MINE && { log "clearing the header of an interrupted hibernation"; erase; return; }
+    ours && { log "clearing the header of an interrupted hibernation"; erase; return; }
     return 1
 }
 # file sector: writes it to $MISC, and reads it back
@@ -167,8 +174,10 @@ echo 1 > /proc/falcon/invalidate || die "the driver kept its last image"
 mkdir -p ${MINE%/*}
 { cat $CONF; head -c $HEADER /dev/zero; } | head -c $HEADER > $MINE.new && mv $MINE.new $MINE && sync && [ "$(size $MINE)" = $HEADER ] ||
     die "can't keep a copy of the header"
+# One sector, the least the flash writes at once. The rest is already zeros.
+[ "$(size $CONF)" -le 512 ] && head -c 512 $MINE > $T/header || die "the header does not fit"
 wrote=1
-put $MINE 0 || die "can't write the header to $MISC"
+put $T/header 0 && header | cmp -s - $MINE || die "can't write the header to $MISC"
 
 log "hibernating at $(cat $BAT/bd71827_bat/capacity)%"
 sync; echo 3 > /proc/sys/vm/drop_caches
@@ -178,7 +187,7 @@ echo 1 > /proc/falcon/idleload
 t0=$(cut -d. -f1 /proc/uptime)
 echo 0h > /proc/falcon/snap; rc=$?
 # Power is cut in there. From here on the Kindle is awake again.
-erase; wrote=
+erase && wrote= # if that failed, undo tries again, and then the next boot
 hwclock -s -u
 s=$(cat /proc/falcon/boot_status)
 log "awake: status $s, write $rc, uptime $t0 -> $(cut -d. -f1 /proc/uptime), $(cat $BAT/bd71827_bat/capacity)%"
