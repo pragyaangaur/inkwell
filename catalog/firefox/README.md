@@ -50,7 +50,7 @@ The kernel has no namespaces, seccomp, cgroups or security module, so Firefox's 
 - It can't reach the Kindle's own services, such as SSH, or a computer on the USB cable.
 - It has no rights to change its own programs. An update replaces them all.
 - When Firefox closes, everything its user still runs is ended.
-- WebGL, WebRTC, video, most audio and other parts an e-ink screen has no use for are off.
+- WebGL, WebRTC and other parts an e-ink screen has no use for are off. Video is on.
 - If any of this can't be set up, Firefox does not start.
 
 **What that leaves:** a page that breaks into Firefox could
