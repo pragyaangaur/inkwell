@@ -22,7 +22,7 @@
 #        hibernate now        hibernates; 0 once awake again, 1 if it didn't,
 #                             with everything back as it was
 #        hibernate clear      at boot: clears a header of ours left behind
-FIRMWARE="5.12.4" # the stock versions this was tested with, spaces between
+BUILD=360278 # the one build of the stock firmware this was tested with, 5.12.4
 DISK=mmcblk1
 MISC=/dev/${DISK}p6
 WFM=/dev/${DISK}p2
@@ -32,6 +32,7 @@ HEADER=4096     # sectors 0 to 7, of which only the first is used
 LOG=/var/log/own.log
 MINE=/var/lib/hibernate/header
 T=/tmp/hibernate
+H=/tmp/hibernate.header # what the last read_header found
 CONF=$T/config
 GOV=/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 CONSOLE=/sys/module/printk/parameters/console_suspend
@@ -53,8 +54,8 @@ unsupported() { # why not, or nothing
     [ -f /etc/own/pw4-release ] || { echo "only in the PW4 edition"; return; }
     tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'amzn,imx6sll-rex' &&
         grep -q ':1072x1448p' /sys/class/graphics/fb0/modes || { echo "not a Paperwhite 4"; return; }
-    fw=$(sed -n '1s/^Kindle \([0-9.]*\).*/\1/p' /proc/1/root/etc/prettyversion.txt 2>/dev/null)
-    case " $FIRMWARE " in *" ${fw:-unknown} "*) ;; *) echo "not tested with firmware ${fw:-unknown}"; return ;; esac
+    build=$(sed -n '1s/.*_rex-\([0-9]*\)$/\1/p' /proc/1/root/etc/version.txt 2>/dev/null)
+    [ "$build" = $BUILD ] || { echo "not tested with firmware build ${build:-unknown}"; return; }
     partition 2 wfm 34816 8192 && partition 6 miscdata 49152 32768 && partition 7 snapshot 81920 524288 ||
         { echo "not the partitions expected"; return; }
     [ -b $MISC ] && ! grep -qE "^/dev/${DISK}p[67][[:space:]]" /proc/mounts /proc/swaps || { echo "$MISC is in use"; return; }
@@ -65,24 +66,36 @@ unsupported() { # why not, or nothing
 # ---- the header --------------------------------------------------------------
 
 flash() { blockdev --flushbufs $MISC; } # so reading back reads the flash
-header() { dd if=$MISC bs=$HEADER count=1 2>/dev/null; }
-empty() { flash; [ "$(header | tr -d '\0' | wc -c)" = 0 ] && [ "$(header | wc -c)" = $HEADER ]; }
+# Everything below judges one whole copy of the header in $H. Whatever can't
+# be read or compared counts as a header that isn't ours, and is left alone.
+read_header() {
+    rm -f $H
+    flash && dd if=$MISC of=$H bs=$HEADER count=1 2>/dev/null && [ "$(size $H)" = $HEADER ] || { log "can't read the header in $MISC"; return 1; }
+}
+empty() { head -c $HEADER /dev/zero | cmp -s - $H; }
 erase() {
     for try in 1 2 3; do
-        dd if=/dev/zero of=$MISC bs=$HEADER count=1 conv=notrunc,fsync 2>/dev/null && empty && { rm -f $MINE; return 0; }
+        dd if=/dev/zero of=$MISC bs=$HEADER count=1 conv=notrunc,fsync 2>/dev/null && read_header && empty && { rm -f $MINE; return 0; }
     done
     log "can't clear the header in $MISC"
     return 1
 }
 # Is it the header in $MINE, or what a power cut left of writing or erasing it:
-# each byte is either the one in $MINE or still zero.
+# each byte is either the one in $MINE or still zero. All of both must have
+# been seen for a yes.
 ours() {
-    flash
-    [ -s $MINE ] && [ "$(header | wc -c)" = $HEADER ] && [ "$(size $MINE)" = $HEADER ] &&
-        header | cmp -l - $MINE 2>/dev/null | awk '$2 + 0 { bad = 1 } END { exit bad }'
+    [ "$(size $MINE 2>/dev/null)" = $HEADER ] &&
+        od -An -v -tx1 $H $MINE 2>/dev/null | awk -v size=$HEADER '
+            { for (i = 1; i <= NF; i++) b[n++] = $i }
+            END {
+                for (i = 0; i < size; i++) if (b[i] != "00" && b[i] != b[i + size]) exit 1
+                exit n != 2 * size
+            }'
 }
-# Clears a header this script left. 1 if there is one it didn't write.
+# Clears a header this script left. 1 if there is one it didn't write, or if
+# that can't be told.
 clear_ours() {
+    read_header || return 1
     empty && { rm -f $MINE; return 0; }
     ours && { log "clearing the header of an interrupted hibernation"; erase; return; }
     return 1
@@ -93,12 +106,13 @@ put() {
         dd if=$MISC bs=512 skip="$2" count=$(($(size "$1") / 512 + 1)) 2>/dev/null | head -c "$(size "$1")" | cmp -s - "$1"
 }
 
+trap 'rm -f $H' EXIT
 case "$1" in
 supported) why=$(unsupported); [ -z "$why" ] || { echo "$why"; exit 1; }; exit 0 ;;
 clear)
     [ -e $MINE ] || exit 0
     [ -z "$(unsupported)" ] || exit 1
-    clear_ours || die "$MISC holds a header that isn't ours"
+    clear_ours || die "$MISC holds a header that isn't ours, or can't be read"
     exit 0
     ;;
 check | now) ;;
@@ -111,9 +125,9 @@ why=$(unsupported)
 if [ "$1" = now ]; then
     [ "$(cat $BAT/bd71827_ac/online)" = 0 ] || die "the cable is in"
     ! lsmod | grep -q '^bcmdhd ' || die "Wi-Fi is on"
-    clear_ours || die "$MISC holds a header that isn't ours"
+    clear_ours || die "$MISC holds a header that isn't ours, or can't be read"
 else
-    empty || die "$MISC holds a header"
+    read_header && empty || die "$MISC holds a header, or can't be read"
 fi
 
 # ---- from here on, whatever happens is undone on the way out -------------------
@@ -121,11 +135,11 @@ fi
 governor= console= wrote=
 undo() {
     trap '' HUP INT TERM
-    [ -z "$wrote" ] || erase
+    [ -z "$wrote" ] || clear_ours
     [ -z "$console" ] || echo "$console" > $CONSOLE
     [ -z "$governor" ] || echo "$governor" > $GOV
     umount $T/wfm 2>/dev/null
-    rm -rf $T
+    rm -rf $T $H
 }
 trap undo EXIT
 trap 'log "stopped"; exit 1' HUP INT TERM
@@ -177,7 +191,7 @@ mkdir -p ${MINE%/*}
 # One sector, the least the flash writes at once. The rest is already zeros.
 [ "$(size $CONF)" -le 512 ] && head -c 512 $MINE > $T/header || die "the header does not fit"
 wrote=1
-put $T/header 0 && header | cmp -s - $MINE || die "can't write the header to $MISC"
+put $T/header 0 && read_header && cmp -s $H $MINE || die "can't write the header to $MISC"
 
 log "hibernating at $(cat $BAT/bd71827_bat/capacity)%"
 sync; echo 3 > /proc/sys/vm/drop_caches
@@ -187,7 +201,7 @@ echo 1 > /proc/falcon/idleload
 t0=$(cut -d. -f1 /proc/uptime)
 echo 0h > /proc/falcon/snap; rc=$?
 # Power is cut in there. From here on the Kindle is awake again.
-erase && wrote= # if that failed, undo tries again, and then the next boot
+clear_ours && wrote= # if that failed, undo tries again, and then the next boot
 hwclock -s -u
 s=$(cat /proc/falcon/boot_status)
 log "awake: status $s, write $rc, uptime $t0 -> $(cut -d. -f1 /proc/uptime), $(cat $BAT/bd71827_bat/capacity)%"

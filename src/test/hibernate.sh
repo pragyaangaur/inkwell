@@ -2,7 +2,7 @@
 # Runs hibernate with its paths moved into a scratch directory, a file in
 # place of the miscdata partition and stubs for the driver, and checks what it
 # writes there, that it only runs on the Kindle it was written for, that it
-# never touches a header it didn't write, that every failed step puts the
+# never touches a header it didn't write or can't read, that every failed step puts the
 # header, the governor and the console setting back, and that after a power
 # cut at any step the boot loader finds either no header or a whole one with
 # the old memory image gone, and the next boot clears it.
@@ -47,6 +47,16 @@ set -f
 IFS=';'
 for p in \${FAIL_ON:-}; do case "\$call" in \$p) exit 1 ;; esac; done
 unset IFS
+# READ_FAILS=n: the nth read of the header fails, before or half way.
+case "\$call" in "dd if=$MISC "*"bs=4096 count=1")
+    if [ -n "\${READ_FAILS:-}" ]; then
+        echo x >> "$W/reads"
+        if [ "\$(wc -l < "$W/reads")" = "\$READ_FAILS" ]; then
+            [ -z "\${SHORT:-}" ] || PATH=\$REAL_PATH "\$real" "\$@" count=0
+            exit "\${SHORT:-1}"
+        fi
+    fi ;;
+esac
 case "\$call" in "dd if=$W/dev/zero"*)
     if [ -n "\${ERASE_FAILS:-}" ] && [ -e "$W/awake" ]; then
         echo x >> "$W/erases"
@@ -62,7 +72,7 @@ esac
 exec "\$real" "\$@"
 EOF
 chmod +x "$W/bin/fault"
-for c in dd blockdev sync mount umount mv hwclock lsmod gzip; do ln -s fault "$W/bin/$c"; done
+for c in dd blockdev sync mount umount mv hwclock lsmod gzip cmp od awk; do ln -s fault "$W/bin/$c"; done
 REAL_PATH=$PATH
 export REAL_PATH
 
@@ -72,13 +82,13 @@ head -c 16777216 /dev/urandom > "$W/misc.old"
 dd if=/dev/zero of="$W/misc.old" bs=512 count=9 conv=notrunc 2>/dev/null
 touch "$W/modules"
 fresh() { # a Kindle that can hibernate, with an old memory image
-    for d in proc sys dev etc var tmp found count; do rm -rf "${W:?}/$d"; done
+    for d in proc sys dev etc var tmp found count reads; do rm -rf "${W:?}/$d"; done
     mkdir -p "$W/proc/falcon" "$W/proc/device-tree" "$W/proc/eink/waveform" "$W/proc/1/root/etc" "$W/proc/sys/vm" "$W/dev" \
         "$W/etc/own" "$W/var/log" "${GOV%/*}" "${CONSOLE%/*}" "$W/sys/class/graphics/fb0" "$W/sys/devices/platform/falconblk" \
         "$W/sys/class/power_supply/bd71827_bat" "$W/sys/class/power_supply/bd71827_ac"
     printf 'amzn,imx6sll-rex\0fsl,imx6sll\0' > "$W/proc/device-tree/compatible"
     echo 'U:1072x1448p-0' > "$W/sys/class/graphics/fb0/modes"
-    echo 'Kindle 5.12.4 (~~otaVersion~~)' > "$W/proc/1/root/etc/prettyversion.txt"
+    echo 'System Software Version: 042-juno_1204_moonshine_rex-360278' > "$W/proc/1/root/etc/version.txt"
     for n in "2 wfm 34816 8192" "6 miscdata 49152 32768" "7 snapshot 81920 524288"; do
         set -- $n
         p=$W/sys/class/block/mmcblk1p$1
@@ -141,8 +151,11 @@ fresh; rm "$W/etc/own/pw4-release"; refuses "the common edition"
 if hib supported; then fail "offered in the common edition"; fi
 fresh; printf 'amzn,imx7d-zelda\0' > "$W/proc/device-tree/compatible"; refuses "another Kindle"
 fresh; echo 'U:600x800p-0' > "$W/sys/class/graphics/fb0/modes"; refuses "another panel"
-fresh; echo 'Kindle 5.18.1 (1)' > "$W/proc/1/root/etc/prettyversion.txt"; refuses "untested firmware"
-fresh; rm "$W/proc/1/root/etc/prettyversion.txt"; refuses "unknown firmware"
+for v in 'Version: 056-juno_1801_moonshine_rex-437162' 'Version: 042-juno_1204_moonshine_rex-360279' 'Version: 042-juno_1204_moonshine_rex-3602780' \
+    'Version: 042-juno_1204_heisenberg_zelda-360278' ''; do
+    fresh; echo "$v" > "$W/proc/1/root/etc/version.txt"; refuses "untested firmware $v"
+done
+fresh; rm "$W/proc/1/root/etc/version.txt"; refuses "unknown firmware"
 fresh; echo PARTNAME=keys > "$W/sys/class/block/mmcblk1p6/uevent"; refuses "another partition name"
 fresh; echo 49153 > "$W/sys/class/block/mmcblk1p6/start"; refuses "another partition start"
 fresh; echo 65536 > "$W/sys/class/block/mmcblk1p7/size"; refuses "another snapshot partition"
@@ -162,6 +175,33 @@ mkdir -p "$W/var/lib/hibernate"
 head -c 4096 "$W/working_buffer" > "$W/var/lib/hibernate/header"
 if hib clear; then fail "took a stock snapshot for its own"; fi
 cmp -s "$MISC" "$W/stock" || fail "a boot touched a stock snapshot"
+
+# The same when it can't be read or compared: nothing is written.
+unread=0
+for how in "FAIL_ON=blockdev *" "FAIL_ON=cmp *" "FAIL_ON=od *" "FAIL_ON=awk *" "FAIL_ON=cmp *;od *;awk *" \
+    "READ_FAILS=1" "READ_FAILS=2" "READ_FAILS=1 SHORT=0" "READ_FAILS=2 SHORT=0"; do
+    for what in stock empty; do
+        case "$what $how" in "empty READ_FAILS=2"* | "empty FAIL_ON=od *" | "empty FAIL_ON=awk *") continue ;; esac # not needed for that
+        for mine in "" 1; do
+            fresh
+            [ $what = empty ] || cp "$W/stock" "$MISC"
+            [ -z "$mine" ] || { mkdir -p "$W/var/lib/hibernate"; head -c 4096 "$W/working_buffer" > "$W/var/lib/hibernate/header"; }
+            cp "$MISC" "$W/before"
+            case "$how" in
+            FAIL_ON*) export FAIL_ON="${how#*=}" ;;
+            *) export READ_FAILS="${how#*=}"; case "$how" in *SHORT*) READ_FAILS=${READ_FAILS%% *}; export SHORT=0 ;; esac ;;
+            esac
+            refuses "$what, $how" "$W/before"
+            if [ -n "$mine" ]; then
+                rm -f "$W/reads"
+                if hib clear; then fail "a boot was content with $what, $how"; fi
+                cmp -s "$MISC" "$W/before" || fail "a boot wrote to $what, $how"
+            fi
+            unset FAIL_ON READ_FAILS SHORT
+            unread=$((unread + 1))
+        done
+    done
+done
 
 # What a cut left of writing or erasing our own header: cleared at the next
 # boot, wherever it was cut.
@@ -239,4 +279,4 @@ while :; do
     [ $cut -lt 100 ] || fail "never finished"
 done
 [ $cut -gt 15 ] && [ $left -gt 0 ] || fail "the power cuts missed the header ($cut, $left)"
-echo "hibernate: writes and restores, $failed failed steps and $((cut - 1)) power cuts ($left with a header), $torn torn headers: ok"
+echo "hibernate: writes and restores, $failed failed steps and $((cut - 1)) power cuts ($left with a header), $torn torn headers, $unread that can't be read: ok"
