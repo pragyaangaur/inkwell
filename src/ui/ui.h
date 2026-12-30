@@ -63,7 +63,11 @@ static void press_off(void) {
 }
 /* Drops the saved pixels, for when the action redraws the page anyway. */
 static void press_forget(void) {
-    if (pressed.px) { free(pressed.px); pressed.px = 0; }
+    if (pressed.px) {
+        screen_press_discarded();
+        free(pressed.px);
+        pressed.px = 0;
+    }
 }
 
 /* ---- pieces ----------------------------------------------------------------- */
@@ -195,6 +199,7 @@ static void kb_refresh(void) { refresh(0, KB_TOP - 22, W, H - KB_TOP + 22, WF_GL
  * thresholded first. On the PW4 the partial grey redraw (REAGL) after A2
  * left the letters faint, with a ghost of the old cursor, so there the
  * region alone flashes instead. */
+static long last_type_frame_ms;
 static void type_frame(int x, int y, int w, int h) {
     if (advanced_display()) {
         for (int j = y < 0 ? 0 : y; j < y + h && j < H; j++)
@@ -202,6 +207,7 @@ static void type_frame(int x, int y, int w, int h) {
                 fb[j * PITCH + i] = fb[j * PITCH + i] < 0x80 ? BLACK : WHITE;
     }
     refresh(x, y, w, h, WF_A2, 0, 0);
+    last_type_frame_ms = mono_ms();
 }
 static void type_settle(int x, int y, int w, int h) {
     if (advanced_display()) refresh(x, y, w, h, WF_GC16, 1, 0);
@@ -211,6 +217,20 @@ static void type_settle(int x, int y, int w, int h) {
 /* How long a pause it takes. A letter typed during the flash has to wait for
  * it, and on a real keyboard pauses between words are normal. */
 static int type_pause_ms(void) { return keyboards() ? 2000 : 600; }
+
+/* The PW4 needs a true quiet period before sending its regional GC16
+ * cleanup. Other input or a background result may wake a poll sooner.
+ * A finger that is still down keeps the cleanup pending until release. */
+static int type_settle_wait(int dirty) {
+    if (!dirty) return -1;
+    if (!advanced_display()) return type_pause_ms();
+    if (t_down) return -1;
+    long left = 2000 - (mono_ms() - last_type_frame_ms);
+    return left > 0 ? (int)left : 0;
+}
+static int type_settle_ready(int dirty) {
+    return dirty && (!advanced_display() || type_settle_wait(dirty) == 0);
+}
 
 /* Feedback for a finger landing on the keyboard. */
 static void kb_down(int x, int y) {
@@ -298,12 +318,9 @@ page:
         /* On PW4, repeated A2 frames can leave earlier letters faint.
          * Wait for a longer pause on the on-screen keyboard so its region
          * flashes once without interrupting a burst of taps. */
-        int pw4 = advanced_display();
-        int sharper = dirty && (!pw4 || !t_down);
-        int pause = pw4 && kb_visible() ? 2000 : type_pause_ms();
-        event e = input_wait(sharper ? pause : -1);
+        event e = input_wait(type_settle_wait(dirty));
         if (e.type == EV_NONE) {
-            if (sharper && (!pw4 || !t_down)) {
+            if (type_settle_ready(dirty)) {
                 field_draw(&ed, secret, shown);
                 type_settle(MARGIN, FIELD_Y, W - 2 * MARGIN, FIELD_H);
                 dirty = 0;

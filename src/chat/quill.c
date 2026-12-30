@@ -217,12 +217,15 @@ int main(int argc, char **argv) {
 
     int dirty = 0, chat_dirty = 0;
     for (;;) {
-        /* On the PW4 the sharper text comes with a flash, which holds up the
-         * next key. Under the on-screen keyboard it is left out. */
-        int sharper = dirty && !(advanced_display() && kb_visible());
+        int settle = type_settle_wait(dirty);
+        int timeout = chat_dirty ? 500 : 60000;
+        if (settle >= 0) {
+            if (!advanced_display()) timeout = settle - 100;
+            else if (settle < timeout) timeout = settle;
+        }
         if (evq_head == evq_tail) {
             struct pollfd p[1 + INPUT_FDS] = {{llm_out, POLLIN, 0}};
-            int got = poll(p, 1 + input_fds(p + 1), sharper ? type_pause_ms() - 100 : chat_dirty ? 500 : 60000);
+            int got = poll(p, 1 + input_fds(p + 1), timeout);
             if (got > !!p[0].revents) input_read();
             if (got == 0) idle_check();
         }
@@ -257,7 +260,7 @@ int main(int argc, char **argv) {
         event e = input_wait(0);
         if (e.type == EV_NONE) {
             if (evq_head != evq_tail) continue;
-            if (sharper) { draw_field(&ed); type_settle(0, FIELD_Y2 - 8, W, FIELD_H2 + 16); dirty = 0; }
+            if (type_settle_ready(dirty)) { draw_field(&ed); type_settle(0, FIELD_Y2 - 8, W, FIELD_H2 + 16); dirty = 0; }
             if (chat_dirty && !busy) { refresh(0, TOP, W, CHAT_B - TOP, WF_GL16, 0, 0); chat_dirty = 0; }
             continue;
         }

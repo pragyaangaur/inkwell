@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
     assert(fb);
 
     if (!advanced_display()) {
+        screen_press_discarded();
         check(!flashed(0, 100, W, H - 100, WF_GL16), "common release first page stays partial");
         for (int i = 0; i < every * 2; i++)
             check(!flashed(0, 0, W, H, WF_GC16), "direct refresh stays partial");
@@ -136,6 +137,18 @@ int main(int argc, char **argv) {
     for (int i = 1; i < every; i++) refresh(0, 0, W, H, WF_GC16, 0, 0);
     flip_flash();
     if (every > 1) check(!flashed(0, 0, W, H, WF_GC16), "a flash starts the count again");
+
+    /* A discarded press can leave an inverted control on an unrelated
+     * redraw. Only the full grey page should flash, once. */
+    flip_flash();
+    screen_press_discarded();
+    int press_flashes = flashes;
+    refresh(56, 190, 300, 100, WF_A2, 0, 0);
+    refresh(56, 190, 300, 100, WF_GL16, 0, 0);
+    check(flashes == press_flashes, "press cleanup does not flash a small update");
+    check(flashed(0, 0, W, H, WF_GC16), "discarded press forces a clean page change");
+    check(!discarded_press_pending, "the full flash clears pending press feedback");
+    if (every > 1) check(!flashed(0, 0, W, H, WF_GC16), "press flash is only once");
 
     /* back from another app: its first big page flashes again */
     screen_taken_back();

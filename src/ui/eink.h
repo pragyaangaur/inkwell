@@ -329,6 +329,13 @@ static void refresh_log(const char *why, int x, int y, int w, int h, int wf, int
  * typing, drawing and streamed text (A2, DU, small regions) never flash in
  * the middle, and the next page after them cleans up. */
 static int first_page_pending = 1;
+/* An inverted press can outlive the page whose pixels were discarded.
+ * Only a full-canvas grey redraw is promoted; typing and small updates
+ * retain their existing waveforms. */
+static int discarded_press_pending;
+static void screen_press_discarded(void) {
+    if (advanced_display()) discarded_press_pending = 1;
+}
 static float pages_since_flash;
 static int legacy_pages_since_flash;
 static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
@@ -350,10 +357,13 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
     if (first) first_page_pending = 0;
     const char *why = full ? "full" : "partial"; /* for refresh_log */
     if (advanced_display()) {
+        int grey = wf == WF_GC16 || wf == WF_GL16;
+        int press_page = discarded_press_pending && grey && x == 0 && y == 0 &&
+            w == panel_w() && h == panel_h();
         if (!full && !first) pages_since_flash += (float)w * h / (W * H);
-        if (full || first || (big && (wf == WF_GC16 || wf == WF_GL16) && pages_since_flash >= flash_every())) {
-            if (!full) {
-                why = first ? "first-page" : "periodic";
+        if (full || first || press_page || (big && grey && pages_since_flash >= flash_every())) {
+            if (!full || (press_page && wf != WF_GC16)) {
+                why = first ? "first-page" : press_page ? "press-page" : "periodic";
                 x = y = 0; w = panel_w(); h = panel_h(); wf = WF_GC16; full = 1;
             }
             pages_since_flash = 0;
@@ -369,7 +379,12 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
     if (screen_turned) canvas_copy(x, y, w, h); /* after the wait, for the same reason */
     refresh_log(why, x, y, w, h, wf, full);
     unsigned mk = send_update(x, y, w, h, wf, full);
-    if (mk) { last_mk = mk; last_mk_ms = mono_ms(); }
+    if (mk) {
+        last_mk = mk;
+        last_mk_ms = mono_ms();
+        if (full && wf == WF_GC16 && x == 0 && y == 0 && w == panel_w() && h == panel_h())
+            discarded_press_pending = 0;
+    }
     if (!mk) {
         /* refused even after retrying: one last try as a plain full update */
         if (verify) send_update(0, 0, panel_w(), panel_h(), WF_GC16, 1);

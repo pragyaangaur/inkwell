@@ -20,7 +20,7 @@ static int fixture_ioctl(int, unsigned long, ...);
 #undef main
 #undef ioctl
 
-static int updates, tallest, field_flashes;
+static int updates, tallest, field_flashes, note_flashes, page_flashes;
 static int fixture_ioctl(int fd, unsigned long request, ...) {
     (void)fd;
     va_list a; va_start(a, request); void *p = va_arg(a, void *); va_end(a);
@@ -28,10 +28,17 @@ static int fixture_ioctl(int fd, unsigned long request, ...) {
     if (request == EVIOCGKEY(KEY_MAX / 8 + 1)) { memset(p, 0, KEY_MAX / 8 + 1); return 0; }
     if (request == MXCFB_SEND_UPDATE_PW4) {
         struct mxcfb_update_data_pw4 *u = p;
-        if (u->waveform == WF_GC16 && u->mode == 1 &&
-            u->region.left == MARGIN && u->region.top == FIELD_Y &&
-            u->region.width == (unsigned)(W - 2 * MARGIN) && u->region.height == FIELD_H)
-            field_flashes++;
+        if (u->waveform == WF_GC16 && u->mode == 1) {
+            if (u->region.left == MARGIN && u->region.top == FIELD_Y &&
+                u->region.width == (unsigned)(W - 2 * MARGIN) && u->region.height == FIELD_H)
+                field_flashes++;
+            if (u->region.left == 0 && u->region.top >= ED_TOP &&
+                u->region.width == (unsigned)W && u->region.height < (unsigned)H)
+                note_flashes++;
+            if (u->region.left == 0 && u->region.top == 0 &&
+                u->region.width == (unsigned)W && u->region.height == (unsigned)H)
+                page_flashes++;
+        }
         return 0;
     }
     if (request == MXCFB_SEND_UPDATE) {
@@ -212,6 +219,11 @@ static void saves_at_a_pause(void) {
     touchfd = p[0];
     tx0 = ty0 = 0; tx1 = W - 1; ty1 = H - 1;
     board_is_pw4 = pw4_release = 1;
+    first_page_pending = 0;
+    pages_since_flash = 0;
+    note_flashes = page_flashes = 0;
+    press_on((rect){MARGIN, 190, 300, 100});
+    press_forget();
     mkdir("notes", 0700);
     put("ab");
     kb_layout();
@@ -234,6 +246,8 @@ static void saves_at_a_pause(void) {
     edit("n.txt");
     check(strlen(saved()) == 3, "a tapped key is typed");
     check(waitpid(pid, &st, 0) == pid && st == 0, "a note is saved within 8 seconds of the last key");
+    check(page_flashes == 1, "opening Notes after discarded feedback flashes the new page");
+    check(note_flashes == 1, "Notes settles the changed row once after typing pauses");
     close(p[0]); close(p[1]);
     touchfd = -1;
     board_is_pw4 = 0;
@@ -248,6 +262,13 @@ static void field_settles_at_a_pause(void) {
     touchfd = p[0];
     tx0 = ty0 = 0; tx1 = W - 1; ty1 = H - 1;
     board_is_pw4 = pw4_release = 1;
+    last_type_frame_ms = mono_ms();
+    check(type_settle_wait(1) > 0 && !type_settle_ready(1), "an early loop wake is not a typing pause");
+    last_type_frame_ms = mono_ms() - 2100;
+    t_down = 1;
+    check(type_settle_wait(1) == -1 && !type_settle_ready(1), "a held touch delays typing cleanup");
+    t_down = 0;
+    check(type_settle_ready(1), "cleanup is due only after the quiet period");
     kb_sym = kb_shift = 0;
     kb_layout();
     rect spots[] = {kb_keys[0].r, kb_keys[1].r, kb_keys[2].r, kb_keys[3].r, kb_keys[kb_nkeys - 1].r};
