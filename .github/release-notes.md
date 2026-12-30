@@ -8,7 +8,7 @@ The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of fre
 
 **Books library.** The library shows titles and authors, has sorting and optional cover grids, and offers a long-press details page with manual finished/unfinished status and confirmed deletion. Status keeps reading position, bookmarks and layout intact. Search finds books by title, author and path, and optional shelves group books by folder. Settings use paginated choice menus.
 
-**Input, arXiv and display.** Magnetic covers can sleep and wake PW3; connected Linux keyboards can type in the main text-entry apps, with cursor movement, selection, clipboard, undo and redo. arXiv adds trending papers, subject browsing and keyword search. An opt-in refresh log records display updates for ghosting diagnostics. Overlapping on-screen keyboard taps are handled in text entry, Notes and Quill; the PW4 edition avoids a flash after typing pauses. The combined image still needs physical testing.
+**Input, arXiv and display.** Magnetic covers can sleep and wake PW3; connected Linux keyboards can type in the main text-entry apps, with cursor movement, selection, clipboard, undo and redo. arXiv adds trending papers, subject browsing and keyword search. An opt-in refresh log records display updates for ghosting diagnostics. Overlapping on-screen keyboard taps are handled in text entry, Notes and Quill; the PW4 edition avoids flashes during rapid typing. In RC.2, single-line prompts use a region-only cleanup after a longer pause and the Settings Sleep screen page flashes on entry, addressing physical RC.1 ghosting reports. The combined image still needs physical testing.
 
 **Experimental PW4 power saving.** Opt in on the Paperwhite 4 edition by creating `linux/power-save` and restarting. Wi-Fi powers down after two minutes idle and restarts for apps; automatic sleep is five minutes on battery. `linux/wifi.always` keeps Wi-Fi on. Remove the power-save file and restart to restore the usual policy. The combined release image has not been physically tested.
 
@@ -27,7 +27,7 @@ The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of fre
 
 **Release validation**
 
-The v1.8.0 and v1.9.0 release candidates are feature-frozen for hardware testing. Report the exact edition, device model and stock firmware version. Check installation or OTA from a previous beta, Home and app launch, sleep/wake and Wi-Fi reconnect, Books status and retained user data, rollback, and returning to the stock Kindle UI. On PW4, test normal behavior before enabling optional power saving; Bluetooth is optional and limited to firmware 5.12.4 (build 360278). Use a backup of your own files before testing. Hibernation and Firefox remain separate experimental proposals.
+The v1.8.0 and v1.9.0 release candidates are feature-frozen for hardware testing. RC.2 contains focused display regression fixes for the PW4 edition. Report the exact edition, device model and stock firmware version. Check installation or OTA from a previous beta, Home and app launch, sleep/wake and Wi-Fi reconnect, Books status and retained user data, rollback, and returning to the stock Kindle UI. On PW4, test normal behavior before enabling optional power saving; Bluetooth is optional and limited to firmware 5.12.4 (build 360278). Use a backup of your own files before testing. Hibernation and Firefox remain separate experimental proposals.
 
 **Update over Wi-Fi**
 

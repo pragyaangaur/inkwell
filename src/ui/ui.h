@@ -295,12 +295,15 @@ page:
             type_frame(MARGIN, FIELD_Y, W - 2 * MARGIN, FIELD_H);
             stale = 0;
         }
-        /* On the PW4 the sharper text comes with a flash, which holds up the
-         * next key. Under the on-screen keyboard it is left out. */
-        int sharper = dirty && !(advanced_display() && kb_visible());
-        event e = input_wait(sharper ? type_pause_ms() : -1);
+        /* On PW4, repeated A2 frames can leave earlier letters faint.
+         * Wait for a longer pause on the on-screen keyboard so its region
+         * flashes once without interrupting a burst of taps. */
+        int pw4 = advanced_display();
+        int sharper = dirty && (!pw4 || !t_down);
+        int pause = pw4 && kb_visible() ? 2000 : type_pause_ms();
+        event e = input_wait(sharper ? pause : -1);
         if (e.type == EV_NONE) {
-            if (sharper) {
+            if (sharper && (!pw4 || !t_down)) {
                 field_draw(&ed, secret, shown);
                 type_settle(MARGIN, FIELD_Y, W - 2 * MARGIN, FIELD_H);
                 dirty = 0;

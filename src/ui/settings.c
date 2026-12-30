@@ -277,6 +277,9 @@ static const char *sleep_try(const char *value) {
 /* Picks the sleep screen and how often it updates. */
 static void sleep_page(void) {
     screens_load();
+    /* The previous Settings row was inverted using A2. The new page
+     * replaces it with a solid selected button, which needs a full flash. */
+    if (advanced_display()) screen_taken_back();
     sleep_draw();
     for (;;) {
         event e = input_wait(-1);

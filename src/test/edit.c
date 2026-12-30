@@ -20,12 +20,20 @@ static int fixture_ioctl(int, unsigned long, ...);
 #undef main
 #undef ioctl
 
-static int updates, tallest;
+static int updates, tallest, field_flashes;
 static int fixture_ioctl(int fd, unsigned long request, ...) {
     (void)fd;
     va_list a; va_start(a, request); void *p = va_arg(a, void *); va_end(a);
     if (request == EVIOCGBIT(EV_KEY, KEY_MAX / 8 + 1)) { memset(p, 0xFF, KEY_MAX / 8 + 1); return 0; }
     if (request == EVIOCGKEY(KEY_MAX / 8 + 1)) { memset(p, 0, KEY_MAX / 8 + 1); return 0; }
+    if (request == MXCFB_SEND_UPDATE_PW4) {
+        struct mxcfb_update_data_pw4 *u = p;
+        if (u->waveform == WF_GC16 && u->mode == 1 &&
+            u->region.left == MARGIN && u->region.top == FIELD_Y &&
+            u->region.width == (unsigned)(W - 2 * MARGIN) && u->region.height == FIELD_H)
+            field_flashes++;
+        return 0;
+    }
     if (request == MXCFB_SEND_UPDATE) {
         struct mxcfb_update_data *u = p;
         if (u->waveform == WF_A2) { updates++; if ((int)u->region.height > tallest) tallest = u->region.height; }
@@ -231,6 +239,46 @@ static void saves_at_a_pause(void) {
     board_is_pw4 = 0;
 }
 
+/* A burst of touchscreen keys followed by a pause gets one local GC16
+ * cleanup. Typing again afterwards and pressing Done still works. */
+static void field_settles_at_a_pause(void) {
+    int p[2], st = 1;
+    if (pipe(p)) exit(2);
+    fcntl(p[0], F_SETFL, O_NONBLOCK);
+    touchfd = p[0];
+    tx0 = ty0 = 0; tx1 = W - 1; ty1 = H - 1;
+    board_is_pw4 = pw4_release = 1;
+    kb_sym = kb_shift = 0;
+    kb_layout();
+    rect spots[] = {kb_keys[0].r, kb_keys[1].r, kb_keys[2].r, kb_keys[3].r, kb_keys[kb_nkeys - 1].r};
+    field_flashes = 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < (int)(sizeof spots / sizeof spots[0]); i++) {
+            usleep(i == 3 ? 2600000 : 100000);
+            rect r = spots[i];
+            struct input_event e[] = {
+                {.type = EV_ABS, .code = ABS_MT_TRACKING_ID, .value = i + 1},
+                {.type = EV_ABS, .code = ABS_MT_POSITION_X, .value = r.x + r.w / 2},
+                {.type = EV_ABS, .code = ABS_MT_POSITION_Y, .value = r.y + r.h / 2},
+                {.type = EV_SYN, .code = SYN_REPORT},
+                {.type = EV_ABS, .code = ABS_MT_TRACKING_ID, .value = -1},
+                {.type = EV_SYN, .code = SYN_REPORT}};
+            if (write(p[1], e, sizeof e) != sizeof e) _exit(2);
+        }
+        _exit(0);
+    }
+    if (pid < 0) exit(2);
+    char text[16] = "";
+    check(text_entry("Go to", "Address", text, sizeof text, 0) == 1 && !strcmp(text, "1234"),
+          "fast on-screen typing and Enter work across a cleanup pause");
+    check(waitpid(pid, &st, 0) == pid && st == 0, "touch producer exited");
+    check(field_flashes == 1, "one field-only GC16 flash after the pause");
+    close(p[0]); close(p[1]);
+    touchfd = -1;
+    board_is_pw4 = 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2 || chdir(argv[1])) return 2;
     board_is_pw4 = 0;
@@ -240,6 +288,7 @@ int main(int argc, char **argv) {
     keys();
     random_edits();
     saves_at_a_pause();
+    field_settles_at_a_pause();
     in_notes();
     printf("edit: %u checks passed\n", checks);
     return 0;
