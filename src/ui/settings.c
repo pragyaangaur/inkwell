@@ -21,7 +21,14 @@ static void read_str(const char *path, char *out, int n) {
     if (f) { if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0; fclose(f); }
 }
 
-static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn;
+/* Asks once: the script knows the Kindles and firmware it was tested with. */
+static int can_hibernate(void) {
+    static int can = -1;
+    if (can < 0) can = pw4_edition() && access(HIBERNATE, X_OK) == 0 && system(HIBERNATE " supported >/dev/null 2>&1") == 0;
+    return can;
+}
+
+static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn, hibernate_btn;
 
 static void about_row(int *y, const char *k, const char *v) {
     char fit[120];
@@ -97,6 +104,8 @@ static void draw(void) {
     pill(update_btn, "Software update", 0);
     apps_btn = (rect){MARGIN, 516, bw, 90};
     pill(apps_btn, "Apps", 0);
+    hibernate_btn = can_hibernate() ? (rect){MARGIN + bw + 40, 516, bw, 90} : (rect){0, 0, 0, 0};
+    if (can_hibernate()) pill(hibernate_btn, "Hibernate", 0);
 
     text(&f_serif_bold, 52, MARGIN, 630, "Battery", BLACK);
     battery_graph(MARGIN, 704, W - 2 * MARGIN, 150);
@@ -379,6 +388,58 @@ static void passcode_page(void) {
     }
 }
 
+/* ---- the hibernate page ---------------------------------------------------- */
+
+static const char *const hibernate_values[4] = {"now", "10", "60", "0"};
+static const char *const hibernate_labels[4] = {"As soon as it sleeps", "After 10 minutes asleep", "After 1 hour asleep", "Never"};
+static rect hibernate_btns[4];
+
+static void hibernate_draw(void) {
+    long now = hibernate_secs();
+    header("Hibernate");
+    text(&f_ui, 34, MARGIN, 200, "Saves the page you're on and cuts the power, to", 0x40);
+    text(&f_ui, 34, MARGIN, 250, "save battery. Waking then takes about 5 seconds.", 0x40);
+    for (int i = 0; i < 4; i++) {
+        long secs = i ? atol(hibernate_values[i]) * 60 : HIBERNATE_NOW;
+        hibernate_btns[i] = (rect){MARGIN, 340 + i * 124, W - 2 * MARGIN, 100};
+        pill(hibernate_btns[i], hibernate_labels[i], secs == now);
+    }
+    text(&f_ui, 30, MARGIN, 880, "It never hibernates while it charges, or with a sleep", 0x40);
+    text(&f_ui, 30, MARGIN, 925, "screen that updates while asleep.", 0x40);
+    if (stay_awake() && now > HIBERNATE_NOW) {
+        text(&f_ui, 30, MARGIN, 995, "SSH is set to stay on while asleep, for 2 hours. The time", 0x40);
+        text(&f_ui, 30, MARGIN, 1040, "until it hibernates starts after that.", 0x40);
+    }
+    flip();
+}
+
+static int hibernate_save(const char *value) {
+    FILE *f = fopen(HIBERNATE_AFTER, "w");
+    if (!f) return -1;
+    int bad = fprintf(f, "%s\n", value) < 0 || fflush(f) || fsync(fileno(f));
+    return fclose(f) || bad ? -1 : 0;
+}
+
+static void hibernate_page(void) {
+    hibernate_draw();
+    for (;;) {
+        event e = input_wait(-1);
+        if (e.type == EV_POWER) { sleep_now(); continue; }
+        if (e.type == EV_DOWN) {
+            if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+            else for (int i = 0; i < 4; i++) if (hit(hibernate_btns[i], e.x, e.y)) press_on(hibernate_btns[i]);
+            continue;
+        }
+        if (e.type != EV_TAP) continue;
+        press_forget();
+        if (hit(back_btn, e.x, e.y)) return;
+        int bad = 0;
+        for (int i = 0; i < 4; i++) if (hit(hibernate_btns[i], e.x, e.y)) bad = hibernate_save(hibernate_values[i]);
+        hibernate_draw();
+        if (bad) { toast("Couldn't save the setting"); sleep(2); hibernate_draw(); }
+    }
+}
+
 int main(void) {
     if (fb_open() || fonts_load()) return 1;
     input_open();
@@ -395,6 +456,7 @@ int main(void) {
             else if (hit(passcode_btn, e.x, e.y)) press_on(passcode_btn);
             else if (hit(update_btn, e.x, e.y)) press_on(update_btn);
             else if (hit(apps_btn, e.x, e.y)) press_on(apps_btn);
+            else if (hit(hibernate_btn, e.x, e.y)) press_on(hibernate_btn);
             continue;
         }
         if (e.type != EV_TAP) continue;
@@ -415,6 +477,12 @@ int main(void) {
         }
         if (hit(sleep_btn, e.x, e.y)) {
             sleep_page();
+            screen_taken_back();
+            draw();
+            continue;
+        }
+        if (hit(hibernate_btn, e.x, e.y)) {
+            hibernate_page();
             screen_taken_back();
             draw();
             continue;

@@ -38,6 +38,9 @@ static char wifi_flag[512], awake_flag[512], power_state[512], battery_log[512],
 static char charger[512], power_flag[512];
 #define CHARGER_ONLINE charger
 #define POWER_SAVE_FLAG power_flag
+static char hibernate_bin[600] = "/nonexistent", hibernate_after[600] = "/nonexistent";
+#define HIBERNATE hibernate_bin
+#define HIBERNATE_AFTER hibernate_after
 static char sleep_conf[512], bin_dir[512], dash_conf[512], rtc_dir[512], wlan_bin[512];
 #define SLEEP_CONF sleep_conf
 #define SLEEP_BIN_DIR bin_dir
@@ -376,6 +379,90 @@ static void sleep_screen(const char *dir) {
     unlink(alarm_file);
     hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
     check(suspend_logged(log), "without a wake alarm it suspends once");
+
+    /* Hibernation, without a sleep screen of one's own. */
+    char hib_ran[600], hib_exit[600], hib[64];
+    char conf_was[512];
+    get(sleep_conf, conf_was, sizeof conf_was);
+    unlink(sleep_conf);
+    snprintf(hibernate_bin, sizeof hibernate_bin, "%s/hibernate", dir);
+    snprintf(hibernate_after, sizeof hibernate_after, "%s/hibernate-after", dir);
+    snprintf(charger, sizeof charger, "%s/online", dir);
+    snprintf(hib_ran, sizeof hib_ran, "%s/hib.ran", dir);
+    snprintf(hib_exit, sizeof hib_exit, "%s/hib.exit", dir);
+    snprintf(body, sizeof body, "#!/bin/sh\necho \"$1\" >> '%s'\nexit \"$(cat '%s')\"\n", hib_ran, hib_exit);
+    put(hibernate_bin, body);
+    chmod(hibernate_bin, 0700);
+    put(alarm_file, "");
+    check(hibernate_secs() == 0, "off until the owner turns it on");
+    put(hibernate_after, "60\n");
+    check(hibernate_secs() == 3600, "or after an hour asleep");
+    put(hib_ran, "");
+    hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    check(!strcmp(alarm_seen[0], "+3600\n") && !hib[0] && suspend_logged(log), "but not when the button wakes it sooner");
+    put(hibernate_after, "30\n");
+    put(hib_exit, "0\n");
+    put(wlan_ran_path, "");
+    hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    get(wlan_ran_path, wlan_ran, sizeof wlan_ran);
+    check(!strcmp(hib, "now\n") && lines(log) == 4 && !strcmp(wlan_ran, "down\nup\n"), "after its time it hibernates, and wakes from that");
+    put(hib_ran, "");
+    put(hib_exit, "1\n");
+    put(wlan_ran_path, "");
+    hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    get(wlan_ran_path, wlan_ran, sizeof wlan_ran);
+    check(!strcmp(hib, "now\n") && lines(log) == 6 && !strcmp(wlan_ran, "down\ndown\nup\n"), "refused, it sleeps on");
+    /* At once: no suspend, unless it is refused. */
+    put(hibernate_after, "now\n");
+    put(hib_ran, "");
+    put(hib_exit, "0\n");
+    put(wlan_ran_path, "");
+    hook_sleep(dir, 0, ran, sizeof ran, log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    get(wlan_ran_path, wlan_ran, sizeof wlan_ran);
+    get(power_state, state, sizeof state);
+    check(!strcmp(hib, "now\n") && !state[0] && suspend_logged(log) && !strcmp(wlan_ran, "down\nup\n"), "set to now, it hibernates without suspending first");
+    put(hib_ran, "");
+    put(hib_exit, "1\n");
+    hook_sleep(dir, 0, ran, sizeof ran, log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    get(power_state, state, sizeof state);
+    check(!strcmp(hib, "now\n") && !strcmp(state, "mem\n") && !strcmp(alarm_seen[0], "+3600\n"), "refused, it suspends and tries again in an hour");
+
+    /* SSH kept on while asleep: "now" comes first, where it can hibernate. */
+    put(wifi_flag, "");
+    put(awake_flag, "");
+    put(hib_ran, "");
+    put(hib_exit, "0\n");
+    double up = sleep_once(log, sizeof log);
+    get(hib_ran, hib, sizeof hib);
+    check(!strcmp(hib, "now\n") && up < AWAKE_SECS, "set to now, it hibernates at once though SSH is to stay on");
+    put(hib_ran, "");
+    put(charger, "1\n");
+    up = sleep_once(log, sizeof log);
+    check(up >= AWAKE_SECS, "with the cable in, SSH stays on");
+    put(charger, "0\n");
+    put(hibernate_after, "30\n");
+    up = sleep_once(log, sizeof log);
+    check(up >= AWAKE_SECS, "and with a time set");
+    unlink(charger);
+    unlink(awake_flag);
+    unlink(wifi_flag);
+    put(hibernate_after, "0\n");
+    check(hibernate_secs() == 0, "0 minutes: never");
+    put(hibernate_after, "60\n");
+    board_is_pw4 = 0;
+    check(hibernate_secs() == 0, "nor on a PW3");
+    board_is_pw4 = 1;
+    pw4_release = 0;
+    check(hibernate_secs() == 0, "nor in the common edition");
+    pw4_release = 1;
+    put(sleep_conf, conf_was);
+    put(alarm_file, "");
+    put(hibernate_after, "0\n");
     put(alarm_file, "");
 
     /* A second press while it is still drawing: no sleep. */
