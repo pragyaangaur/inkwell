@@ -408,15 +408,10 @@ static long hibernate_secs(void) {
     return m > 0 && m <= 1440 ? m * 60 : 0;
 }
 
-#ifndef CHARGER_ONLINE
-#define CHARGER_ONLINE "/sys/class/power_supply/bd71827_ac/online"
-#endif
 /* Is it about to hibernate, rather than sleep? Not with the cable in or a
  * sleep screen that refreshes. */
 static int hibernates_now(const sleep_hook *h) {
-    char cable[4];
-    board_read(CHARGER_ONLINE, cable, sizeof cable);
-    return hibernate_secs() == HIBERNATE_NOW && cable[0] != '1' && !(h && sleep_hook_interval(h) > 0);
+    return hibernate_secs() == HIBERNATE_NOW && !on_charger() && !(h && sleep_hook_interval(h) > 0);
 }
 
 /* 1 once awake again from a hibernation, 0 if it was refused (the cable in,
