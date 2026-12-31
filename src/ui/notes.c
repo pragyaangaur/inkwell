@@ -2,6 +2,7 @@
  * from a computer too. A list of notes, newest first, and an editor with the
  * on-screen keyboard. Notes save when you leave the editor. */
 #include "ui.h"
+#include "clockformat.h"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -71,14 +72,16 @@ static void draw_list(void) {
         text_center(&f_serif_italic, 60, W / 2, 820, "An empty notebook", 0x30);
         text_center(&f_ui, 34, W / 2, 910, "Notes are saved as text files in /notes", 0x70);
     }
-    int fit = rows_fit();
+    int fit = rows_fit(), twelve = clock_12h();
     for (int i = 0; i < fit && scroll + i < nnotes; i++) {
         note *t = &notes[scroll + i];
         rect r = row_rect(i);
         char buf[200], when[64];
         text_fit(&f_serif_bold, 52, t->title, r.w - 20, buf, sizeof buf);
         text(&f_serif_bold, 52, r.x + 4, r.y + 18, buf, BLACK);
-        strftime(when, sizeof when, "%-d %b, %H:%M", localtime(&t->mtime));
+        struct tm *tm = localtime(&t->mtime);
+        size_t used = strftime(when, sizeof when, "%-d %b, ", tm);
+        clock_text(when + used, sizeof when - used, tm, twelve);
         int wx = text(&f_ui_bold, 28, r.x + 4, r.y + 96, when, 0x50) + 24;
         text_fit(&f_ui, 30, t->preview, r.x + r.w - wx, buf, sizeof buf);
         text(&f_ui, 30, wx, r.y + 94, buf, 0x70);

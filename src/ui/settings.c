@@ -6,6 +6,7 @@
  * what the device is doing. Exits 10, 11 or 12 to ask home (and through it
  * own-init) for the Kindle UI, a reboot or power off. */
 #include "ui.h"
+#include "clockformat.h"
 #include "lock.h"
 #include <sys/wait.h>
 #include <sys/statvfs.h>
@@ -21,7 +22,7 @@ static void read_str(const char *path, char *out, int n) {
     if (f) { if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0; fclose(f); }
 }
 
-static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn;
+static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn, clock_btn;
 
 static void about_row(int *y, const char *k, const char *v) {
     char fit[120];
@@ -97,6 +98,8 @@ static void draw(void) {
     pill(update_btn, "Software update", 0);
     apps_btn = (rect){MARGIN, 516, bw, 90};
     pill(apps_btn, "Apps", 0);
+    clock_btn = (rect){MARGIN + bw + 40, 516, bw, 90};
+    pill(clock_btn, clock_12h() ? "Clock: 12-hour" : "Clock: 24-hour", 0);
 
     text(&f_serif_bold, 52, MARGIN, 630, "Battery", BLACK);
     battery_graph(MARGIN, 704, W - 2 * MARGIN, 150);
@@ -395,6 +398,7 @@ int main(void) {
             else if (hit(passcode_btn, e.x, e.y)) press_on(passcode_btn);
             else if (hit(update_btn, e.x, e.y)) press_on(update_btn);
             else if (hit(apps_btn, e.x, e.y)) press_on(apps_btn);
+            else if (hit(clock_btn, e.x, e.y)) press_on(clock_btn);
             continue;
         }
         if (e.type != EV_TAP) continue;
@@ -406,6 +410,12 @@ int main(void) {
         if (hit(update_btn, e.x, e.y)) {
             if (run_screen("update") == 11) return 11;
             draw();
+            continue;
+        }
+        if (hit(clock_btn, e.x, e.y)) {
+            int bad = clock_save(!clock_12h());
+            draw();
+            if (bad) { toast("Couldn't save the setting"); sleep(2); draw(); }
             continue;
         }
         if (hit(apps_btn, e.x, e.y)) {

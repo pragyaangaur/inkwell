@@ -15,6 +15,7 @@
  *        dashboard wake      after a wake alarm: wait for Wi-Fi, fetch, and
  *                            draw the page again if it changed */
 #include "ui.h"
+#include "clockformat.h"
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -424,10 +425,14 @@ static void draw_clock(int asleep) {
     char hm[16], date[64];
     time_t now = time(0);
     struct tm *tm = localtime(&now);
-    strftime(hm, sizeof hm, asleep ? "%a" : "%H:%M", tm);
+    int twelve = clock_12h();
+    if (asleep) strftime(hm, sizeof hm, "%a", tm);
+    else clock_text(hm, sizeof hm, tm, twelve);
     strftime(date, sizeof date, asleep ? "%-d %B %Y" : "%A, %-d %B", tm);
     fill(clock_r.x, top_h, clock_r.w, clock_r.h - top_h - 10, WHITE);
-    text(&f_serif_bold, CLOCK_PX, lx0 - 6, top_h - 14, hm, BLACK);
+    int width = (land ? lx1 : W / 2 + 40) - lx0;
+    int px = !asleep && twelve ? clock_size(&f_serif_bold, CLOCK_PX, hm, width) : CLOCK_PX;
+    text(&f_serif_bold, px, lx0 - 6, top_h - 14 + (CLOCK_PX - px) / 2, hm, BLACK);
     text(&f_serif_italic, 54, lx0, top_h + 196, date, 0x30);
     /* the weather now: beside the clock upright, under the date lying down */
     int wx = land ? lx0 : W / 2 + 60, wy = land ? top_h + 290 : top_h;
@@ -487,7 +492,10 @@ static void day_label(time_t t, char *out, int n) {
 
 /* The calendar in the box x0..x1, y0..y1. */
 static void draw_events(int x0, int x1, int y0, int y1) {
-    int y = y0, tx = x0 + 150, tw = x1 - tx;
+    int twelve = clock_12h();
+    int time_width = twelve ? text_width(&f_ui, 30, "12:59 AM") + 24 : 150;
+    if (time_width < 150) time_width = 150;
+    int y = y0, tx = x0 + time_width, tw = x1 - tx;
     if (!has_ics) {
         text(&f_serif_bold, 40, x0, y, "Calendar", BLACK);
         text(&f_ui, 28, x0, y + 64, "Add one with ics = ... in linux/dashboard.conf", 0x80);
@@ -521,7 +529,7 @@ static void draw_events(int x0, int x1, int y0, int y1) {
         int ongoing = !e->allday && e->start <= now && e->end > now;
         if (e->allday) snprintf(when, sizeof when, "all day");
         else if (ongoing) snprintf(when, sizeof when, "now");
-        else strftime(when, sizeof when, "%H:%M", localtime(&e->start));
+        else clock_text(when, sizeof when, localtime(&e->start), twelve);
         if (ongoing) disc(x0 + 8, y + 20, 8, BLACK);
         text(&f_ui, 30, x0 + (ongoing ? 24 : 0), y, when, 0x40);
         if (e->where[0]) snprintf(what, sizeof what, "%s \xC2\xB7 %s", e->title, e->where);
@@ -584,14 +592,14 @@ static void draw_footer(int asleep) {
     fill(0, FOOT_Y, W, H - FOOT_Y, WHITE);
     if (asleep) {
         time_t now = time(0);
-        strftime(t, sizeof t, "%H:%M", localtime(&now));
+        clock_text(t, sizeof t, localtime(&now), clock_12h());
         snprintf(buf, sizeof buf, "asleep since %s \xC2\xB7 press the power button to wake", t);
         text_center(&f_ui, 28, W / 2, FOOT_Y + 12, buf, 0x70);
         return;
     }
     if (fetch_pid > 0) snprintf(buf, sizeof buf, "Updating...");
     else if (D.nerr) snprintf(buf, sizeof buf, "%s", D.err[0]);
-    else if (D.updated) { strftime(t, sizeof t, "%H:%M", localtime(&D.updated)); snprintf(buf, sizeof buf, "Updated %s \xC2\xB7 tap to update now", t); }
+    else if (D.updated) { clock_text(t, sizeof t, localtime(&D.updated), clock_12h()); snprintf(buf, sizeof buf, "Updated %s \xC2\xB7 tap to update now", t); }
     else snprintf(buf, sizeof buf, "Tap to update");
     char fit[200];
     text_fit(&f_ui, 26, buf, W - 2 * MARGIN, fit, sizeof fit);

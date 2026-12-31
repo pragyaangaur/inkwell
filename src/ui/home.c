@@ -8,6 +8,7 @@
  * reads it again at the next minute, wake, tap, or app exit.
  * A tap on the clock flashes the screen clean. */
 #include "ui.h"
+#include "clockformat.h"
 #include <signal.h>
 #include <time.h>
 #include <arpa/inet.h>
@@ -177,10 +178,12 @@ static void draw_clock(void) {
     char hm[16], date[64];
     time_t now = time(0);
     struct tm *tm = localtime(&now);
-    strftime(hm, sizeof hm, "%H:%M", tm);
+    int twelve = clock_12h();
+    clock_text(hm, sizeof hm, tm, twelve);
     strftime(date, sizeof date, "%A, %-d %B", tm);
     fill(0, CLOCK_Y, W, RULE_Y - 20 - CLOCK_Y, WHITE);
-    text(&f_serif_bold, 290, MARGIN - 8, CLOCK_Y - 20, hm, BLACK);
+    int px = twelve ? clock_size(&f_serif_bold, 290, hm, W - 2 * MARGIN) : 290;
+    text(&f_serif_bold, px, MARGIN - 8, CLOCK_Y - 20 + (290 - px) / 2, hm, BLACK);
     text(&f_serif_italic, 62, MARGIN, DATE_Y, date, 0x30);
 }
 
