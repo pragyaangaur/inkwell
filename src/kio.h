@@ -148,18 +148,91 @@ struct mxcfb_update_data_pw4 {
 #define FLAG_MONO 0x02
 
 static int fbfd;
-static u8 *fb;
+static u8 *fb, *panel_fb;
 static int W, H, PITCH, BPP;
+static int phys_w, phys_h, panel_pitch, scaled;
 static u32 marker;
 static int refresh_errors;
+
+/* The PW2's 758x1024 panel is driven with the same 1072x1448 layout as the
+ * PW3/PW4, then scaled down in refresh(). */
+static u8 canvas[1072 * 1448];
+
+/* Exact area-coverage weights for one physical pixel: the source interval
+ * [p*src/dst, (p+1)*src/dst) is split over the source pixels it overlaps.
+ * Weights are in 1/dst source pixels and sum to src. */
+#define AREA_MAX_TAPS 4
+struct area_tap { unsigned short i, w; };
+struct area_taps { struct area_tap t[AREA_MAX_TAPS]; int n; };
+static void area_axis_taps(int p, int src, int dst, struct area_taps *out) {
+    int a = p * src, b = (p + 1) * src, n = 0;
+    int lo = a / dst, hi = (b - 1) / dst;
+    for (int s = lo; s <= hi && n < AREA_MAX_TAPS; s++) {
+        int l = a > s * dst ? a : s * dst;
+        int r = b < (s + 1) * dst ? b : (s + 1) * dst;
+        if (r > l) {
+            out->t[n].i = (unsigned short)s;
+            out->t[n].w = (unsigned short)(r - l);
+            n++;
+        }
+    }
+    out->n = n;
+}
+
+/* Averages every source pixel each panel pixel covers by exact area, not by
+ * fixed point samples: at 1072->758 a point sampler misses thin strokes and
+ * makes small text grainy. A2 updates threshold the average to black/white. */
+static void scale_base_to_panel(int x, int y, int w, int h, int mono) {
+    static struct area_taps xtaps[2048];
+    unsigned long denom = (unsigned long)W * H;
+    for (int px = x; px < x + w; px++) area_axis_taps(px, W, phys_w, &xtaps[px]);
+    for (int py = y; py < y + h; py++) {
+        struct area_taps ty;
+        area_axis_taps(py, H, phys_h, &ty);
+        u8 *dst = panel_fb + py * panel_pitch;
+        for (int px = x; px < x + w; px++) {
+            const struct area_taps *tx = &xtaps[px];
+            unsigned long sum = 0;
+            for (int j = 0; j < ty.n; j++) {
+                const u8 *row = fb + ty.t[j].i * PITCH;
+                for (int i = 0; i < tx->n; i++)
+                    sum += (unsigned long)row[tx->t[i].i] * tx->t[i].w * ty.t[j].w;
+            }
+            unsigned v = (unsigned)((sum + denom / 2) / denom);
+            dst[px] = (u8)(mono ? (v < 0x80 ? 0x00 : 0xFF) : v);
+        }
+    }
+}
 
 static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
     double t0 = now();
     long r;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > W) w = W - x;
+    if (y + h > H) h = H - y;
+    if (w <= 0 || h <= 0) return;
+    int px = x, py = y, pw = w, ph = h;
+    if (scaled) {
+        int px2 = (int)(((long)(x + w) * phys_w + W - 1) / W);
+        int py2 = (int)(((long)(y + h) * phys_h + H - 1) / H);
+        px = (int)((long)x * phys_w / W);
+        py = (int)((long)y * phys_h / H);
+        if (px < 0) px = 0;
+        if (py < 0) py = 0;
+        if (px2 > phys_w) px2 = phys_w;
+        if (py2 > phys_h) py2 = phys_h;
+        px &= ~7;
+        px2 = (px2 + 7) & ~7;
+        if (px2 > phys_w) px2 = phys_w;
+        pw = px2 - px; ph = py2 - py;
+        if (pw <= 0 || ph <= 0) return;
+        scale_base_to_panel(px, py, pw, ph, wf == WF_A2);
+    }
     if (board_pw4()) {
         struct mxcfb_update_data_pw4 u;
         memset(&u, 0, sizeof u);
-        u.region.top = y; u.region.left = x; u.region.width = w; u.region.height = h;
+        u.region.top = py; u.region.left = px; u.region.width = pw; u.region.height = ph;
         u.waveform = wf == WF_A2 ? 6 : wf;
         u.mode = full;
         u.marker = ++marker;
@@ -169,7 +242,7 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
     } else {
         struct mxcfb_update_data u;
         memset(&u, 0, sizeof u);
-        u.region.top = y; u.region.left = x; u.region.width = w; u.region.height = h;
+        u.region.top = py; u.region.left = px; u.region.width = pw; u.region.height = ph;
         u.waveform = wf;
         u.mode = full;
         u.marker = ++marker;
@@ -186,7 +259,7 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
         if (r < 0 && refresh_errors++ < 5) { logs("WAIT_FOR_UPDATE failed "); logn(r); logs("\n"); }
     }
     if (marker <= 5) {
-        logs("refresh "); logn(marker); logs(" wf "); logn(wf); logs(" "); logn(w); logs("x"); logn(h);
+        logs("refresh "); logn(marker); logs(" wf "); logn(wf); logs(" "); logn(pw); logs("x"); logn(ph);
         logs(" -> "); logn(r); logs(" in "); logn((long)((now() - t0) * 1000)); logs(" ms\n");
     }
 }
@@ -351,14 +424,23 @@ static int fb_init(void) {
         sioctl(fbfd, 0x4600, v);
         sioctl(fbfd, 0x4602, f);
     }
-    W = (int)v[0]; H = (int)v[1]; BPP = (int)v[6]; PITCH = (int)f[11];
-    logs("fb "); logn(W); logs("x"); logn(H); logs(" virt "); logn(v[2]); logs("x"); logn(v[3]);
-    logs(" yoff "); logn(v[5]); logs(" bpp "); logn(BPP); logs(" pitch "); logn(PITCH);
+    phys_w = (int)v[0]; phys_h = (int)v[1]; BPP = (int)v[6]; panel_pitch = (int)f[11];
+    logs("fb "); logn(phys_w); logs("x"); logn(phys_h); logs(" virt "); logn(v[2]); logs("x"); logn(v[3]);
+    logs(" yoff "); logn(v[5]); logs(" bpp "); logn(BPP); logs(" pitch "); logn(panel_pitch);
     logs(" rotate "); logn(v[34]); logs(" gray "); logn(v[7]); logs("\n");
-    u32 len = PITCH * v[3];
+    u32 len = panel_pitch * v[3];
     long m = sys(S_MMAP2, 0, len, 3, 1, fbfd, 0); /* PROT_READ|WRITE, MAP_SHARED */
     if (m < 0 && m > -4096) { logs("mmap failed "); logn(m); logs("\n"); return -1; }
-    fb = (u8 *)m + v[5] * PITCH; /* yoffset */
+    panel_fb = (u8 *)m + v[5] * panel_pitch; /* yoffset */
+    if (phys_h == 1024 && phys_w >= 758 && phys_w <= 768) {
+        scaled = 1;
+        W = 1072; H = 1448; PITCH = W; fb = canvas;
+        memset(fb, 0xFF, (unsigned)(W * H));
+        memset(panel_fb, 0xFF, (unsigned)(panel_pitch * phys_h));
+        logs("pw2 panel, virtual canvas 1072x1448\n");
+    } else {
+        W = phys_w; H = phys_h; PITCH = panel_pitch; fb = panel_fb;
+    }
     return 0;
 }
 

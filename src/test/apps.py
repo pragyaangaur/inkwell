@@ -106,6 +106,15 @@ check(rc == 0 and "/usr/local/apps/tp/usb-hid (755)" in out and "usb-port" in ou
 put(R + "/proc/device-tree/compatible", b"fsl,imx6sl\0")
 rc, out = run("install", "tp", "--yes")
 check(rc == 1 and "not for this Kindle" in out, "a pw4 board app is refused on a PW3")
+# A PW2 must not inherit PW3-only apps built against the 1072x1448 layout.
+put(R + "/sys/class/graphics/fb0/virtual_size", b"768,4096\n")
+rc, out = run("install", "tp", "--yes")
+check(rc == 1 and "(common edition, pw2)" in out, "a PW2 is identified as its own board")
+put(R + "/etc/own/catalog", (catalog("pw3only", {"tp": tp_manifest().replace("boards pw4", "boards pw3")}) + "\n").encode())
+rc, out = run("install", "tp", "--yes")
+check(rc == 1 and "not for this Kindle" in out, "a PW3 board app is refused on a PW2")
+os.remove(R + "/sys/class/graphics/fb0/virtual_size")
+put(R + "/etc/own/catalog", (reviewed + "\n").encode())
 put(R + "/proc/device-tree/compatible", b"fsl,imx6sll\0")
 
 # The core already has a Touchpad on the home screen: the label collides.

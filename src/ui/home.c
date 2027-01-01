@@ -424,7 +424,7 @@ int main(int argc, char **argv) {
             continue;
         }
         /* a tap on the clock redraws everything with a flash, to clear ghosting */
-        if (advanced_display() && e.y < RULE_Y && e.uy < RULE_Y) { draw_home(1); continue; }
+        if ((advanced_display() || board_pw2()) && e.y < RULE_Y && e.uy < RULE_Y) { draw_home(1); continue; }
         /* The list changed under the finger: show the new one and act on
          * nothing, so a drag does not write the old list back. */
         if (reload_if_changed()) { drag = over = -1; press_forget(); draw_home(0); continue; }
