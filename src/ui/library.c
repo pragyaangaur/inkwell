@@ -256,8 +256,23 @@ static void open_in_books(const char *path, const char *title) {
     screen_taken_back();
 }
 
-/* Title, authors and summary, with Download and read, or Read. */
-static void detail(const opds_entry *b) {
+/* Some servers sign their download links and refuse an old link once the
+ * book changes on the server (BookOrbit answers 409). Fetches the open feed
+ * again and puts the book's new link in url. 0 when the feed fails, or when
+ * the book is gone or has the same link, so a wrong password is not retried. */
+static int fresh_link(const opds_entry *b, char *url, int n) {
+    if (fetch(stack[depth])) return 0;
+    int per = per_page();
+    if (top >= feed.n) top = feed.n ? (feed.n - 1) / per * per : 0;
+    else top = top / per * per;
+    return opds_refresh_link(stack[depth], b, &feed, url, n);
+}
+
+/* Title, authors and summary, with Download and read, or Read. The entry is
+ * copied, as fresh_link replaces the feed it came from. */
+static void detail(const opds_entry *entry) {
+    opds_entry copy = *entry;
+    const opds_entry *b = &copy;
     char path[400];
     book_path(b, path, sizeof path);
     for (;;) {
@@ -293,6 +308,11 @@ static void detail(const opds_entry *b) {
                     snprintf(part, sizeof part, "%s.part", path);
                     unlink(part);
                     int rc = curl_get(url, part, "Downloading");
+                    if (rc == 22 && fresh_link(b, url, sizeof url)) {
+                        unlink(part);
+                        rc = curl_get(url, part, "Downloading");
+                    }
+                    if (rc == 22) { unlink(part); toast("The server refused this book."); sleep(2); break; } /* the login worked for the list */
                     if (rc) { unlink(part); say_failure(rc); break; }
                     if (rename(part, path)) { unlink(part); toast("Could not save the book."); sleep(2); break; }
                 }
