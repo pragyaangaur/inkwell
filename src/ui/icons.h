@@ -233,8 +233,51 @@ static void icon_keyboard(float cx, float cy, float s) {
     line(x + w * 0.3f, y + h * 0.74f, x + w * 0.7f, y + h * 0.74f, t, BLACK);
 }
 
+/* A warship on the waves, a gun turret at each end. */
+static void icon_ship(float cx, float cy, float s) {
+    float t = s * 0.06f, deck = cy + s * 0.06f, keel = cy + s * 0.25f;
+    float p[] = {cx - s * 0.4f, deck, cx + s * 0.42f, deck, cx + s * 0.29f, keel, cx - s * 0.32f, keel};
+    for (int i = 0; i < 4; i++) line(p[2 * i], p[2 * i + 1], p[(2 * i + 2) % 8], p[(2 * i + 3) % 8], t, BLACK);
+    rrect_line(cx - s * 0.13f, cy - s * 0.11f, s * 0.24f, s * 0.17f, s * 0.02f, t, BLACK);
+    rrect_fill(cx - s * 0.075f, cy - s * 0.23f, s * 0.12f, s * 0.12f, s * 0.02f, BLACK);
+    line(cx - s * 0.015f, cy - s * 0.2f, cx - s * 0.015f, cy - s * 0.38f, t * 0.8f, BLACK);
+    rrect_fill(cx + s * 0.16f, cy - s * 0.03f, s * 0.11f, s * 0.09f, s * 0.03f, BLACK);
+    line(cx + s * 0.24f, cy + s * 0.005f, cx + s * 0.4f, cy - s * 0.06f, t * 0.8f, BLACK);
+    rrect_fill(cx - s * 0.29f, cy - s * 0.03f, s * 0.11f, s * 0.09f, s * 0.03f, BLACK);
+    line(cx - s * 0.26f, cy + s * 0.005f, cx - s * 0.42f, cy - s * 0.06f, t * 0.8f, BLACK);
+    for (int i = 0; i < 4; i++) arc(cx + s * (0.19f * i - 0.285f), cy + s * 0.29f, s * 0.11f, t * 0.7f, 0.6f, 2.54f, 0x50);
+}
+
+/* An open book with an arrow coming down into it, for downloading books. */
+static void icon_openbook(float cx, float cy, float s) {
+    float t = s * 0.06f, w = s * 0.38f, top = cy + s * 0.02f, h = s * 0.28f, dip = s * 0.08f;
+    for (int i = -1; i <= 1; i += 2) { /* a page each side of the spine */
+        line(cx, top + dip, cx + i * w, top, t, BLACK);
+        line(cx + i * w, top, cx + i * w, top + h, t, BLACK);
+        line(cx + i * w, top + h, cx, top + h + dip, t, BLACK);
+        line(cx + i * w * 0.3f, top + h * 0.56f + dip * 0.7f, cx + i * w * 0.72f, top + h * 0.56f + dip * 0.28f, t * 0.6f, 0x50);
+    }
+    line(cx, top + dip, cx, top + h + dip, t, BLACK);
+    line(cx, cy - s * 0.4f, cx, cy - s * 0.18f, t * 1.3f, BLACK);
+    float head[] = {cx - s * 0.13f, cy - s * 0.2f, cx + s * 0.13f, cy - s * 0.2f, cx, cy - s * 0.04f};
+    poly_fill(head, 3, BLACK);
+}
+
 /* The black knight from the chess font. */
 static void icon_knight(float cx, float cy, float s) { glyph_center(&f_chess, (int)(s * 1.1f), 0x265E, cx, cy, BLACK); }
+
+/* A sudoku box: three by three, with a few digits filled in. */
+static void icon_sudoku(float cx, float cy, float s) {
+    float t = s * 0.06f, w = s * 0.7f, c = w / 3, x = cx - w / 2, y = cy - w / 2;
+    static const char digits[] = "5  3 7 1 ";
+    rrect_line(x, y, w, w, s * 0.05f, t, BLACK);
+    for (int i = 1; i < 3; i++) {
+        line(x + c * i, y, x + c * i, y + w, t * 0.6f, BLACK);
+        line(x, y + c * i, x + w, y + c * i, t * 0.6f, BLACK);
+    }
+    for (int i = 0; i < 9; i++)
+        if (digits[i] != ' ') glyph_center(&f_ui_bold, (int)(s * 0.2f), digits[i], x + c * (i % 3 + 0.5f), y + c * (i / 3 + 0.5f), BLACK);
+}
 
 /* A desk calendar with two rings and a marked day, for the Dashboard. */
 static void icon_calendar(float cx, float cy, float s) {
@@ -306,6 +349,9 @@ static void icon(const char *name, float cx, float cy, float s) {
     else if (!strcmp(name, "shelf")) icon_shelf(cx, cy, s);
     else if (!strcmp(name, "touchpad")) icon_touchpad(cx, cy, s);
     else if (!strcmp(name, "keyboard")) icon_keyboard(cx, cy, s);
+    else if (!strcmp(name, "ship")) icon_ship(cx, cy, s);
+    else if (!strcmp(name, "openbook")) icon_openbook(cx, cy, s);
+    else if (!strcmp(name, "sudoku")) icon_sudoku(cx, cy, s);
     else icon_drop(cx, cy, s);
 }
 
