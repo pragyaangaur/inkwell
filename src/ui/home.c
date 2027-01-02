@@ -56,6 +56,22 @@ static int is_app_line(const char *line) {
     return line[0] != '#' && a && strchr(a + 1, '|');
 }
 
+/* An address alone does not mean the link is up: turning Wi-Fi off only
+ * disconnects wpa_supplicant and leaves the old address on wlan0, and
+ * usb0 keeps its fixed address with no cable attached. Ask the kernel
+ * for carrier instead, falling back to operstate, and to the old
+ * address-only behaviour when neither is readable. */
+static int link_up(const char *ifname) {
+    char path[80], v[16];
+    snprintf(path, sizeof path, "/sys/class/net/%s/carrier", ifname);
+    read_str(path, v, sizeof v);
+    if (v[0]) return v[0] == '1';
+    snprintf(path, sizeof path, "/sys/class/net/%s/operstate", ifname);
+    read_str(path, v, sizeof v);
+    if (v[0]) return strcmp(v, "up") == 0;
+    return 1;
+}
+
 static void load_config(void) {
     char line[300];
     read_str("/etc/own/name", device_name, sizeof device_name);
@@ -162,12 +178,12 @@ static void draw_status(void) {
     text_right(&f_ui_bold, 28, rx, STATUS_Y - 2, buf, BLACK);
     rx -= text_width(&f_ui_bold, 28, buf) + 70;
     battery_glyph(rx, STATUS_Y + 2, 26, pct, strcmp(st, "Charging") == 0);
-    if (ip_of("wlan0", ip) == 0) {
+    if (access("/mnt/us/linux/wifi.off", F_OK) != 0 && link_up("wlan0") && ip_of("wlan0", ip) == 0) {
         rx -= 50;
         for (int i = 1; i <= 3; i++) arc(rx, STATUS_Y + 30, 9.0f * i, 4, 3.93f, 5.50f, BLACK);
         disc(rx, STATUS_Y + 29, 3.5f, BLACK);
     }
-    if (ip_of("usb0", ip) == 0) {
+    if (link_up("usb0") && ip_of("usb0", ip) == 0) {
         rx -= 60;
         text(&f_ui_bold, 22, rx - 24, STATUS_Y + 4, "USB", 0x50);
     }
