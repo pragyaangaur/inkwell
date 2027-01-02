@@ -241,7 +241,11 @@ static void renew_dhcp(void) {
 
 /* Waits for the link and an address, showing progress. Returns 1 when connected. */
 static int wait_connected(const char *ssid) {
-    char msg[160];
+    char msg[160], old_ip[sizeof cur_ip];
+    /* Remember the address from before the switch: until DHCP finishes,
+     * wpa_supplicant may keep reporting it, so a non-empty cur_ip alone
+     * does not mean the new network's address has arrived. */
+    snprintf(old_ip, sizeof old_ip, "%s", cur_ip);
     snprintf(msg, sizeof msg, "Connecting to %s...", ssid);
     toast(msg);
     for (int i = 0; i < 40; i++) {
@@ -252,7 +256,18 @@ static int wait_connected(const char *ssid) {
     if (strcmp(cur_state, "COMPLETED") != 0) return 0;
     toast("Getting an address...");
     renew_dhcp();
-    for (int i = 0; i < 30 && !cur_ip[0]; i++) { usleep(500000); read_status(); }
+    /* Wait for an address that is not just the previous network's: either a
+     * different one, or the same one reappearing after being cleared. If
+     * DHCP hands back the same address without it ever clearing (rejoining
+     * the same network), the timeout below accepts it after a final read. */
+    int cleared = !cur_ip[0];
+    for (int i = 0; i < 30; i++) {
+        usleep(500000);
+        read_status();
+        if (!cur_ip[0]) cleared = 1;
+        else if (cleared || strcmp(cur_ip, old_ip)) break;
+    }
+    read_status();
     return 1;
 }
 
