@@ -239,21 +239,42 @@ static void renew_dhcp(void) {
     if (pid > 0) kill(pid, SIGUSR1);
 }
 
-/* Waits for the link and an address, showing progress. Returns 1 when connected. */
+static int selected_link(const char *ssid) {
+    return !strcmp(cur_state, "COMPLETED") && !strcmp(cur_ssid, ssid);
+}
+
+/* Waits for the selected link and an address, showing progress. Returns 1
+ * if associated, even if the address request takes longer than the timeout. */
 static int wait_connected(const char *ssid) {
-    char msg[160];
+    char msg[160], old_ip[sizeof cur_ip];
+    /* Remember the address from before the switch: until DHCP finishes,
+     * wpa_supplicant may keep reporting it, so a non-empty cur_ip alone
+     * does not mean the new network's address has arrived. */
+    snprintf(old_ip, sizeof old_ip, "%s", cur_ip);
     snprintf(msg, sizeof msg, "Connecting to %s...", ssid);
     toast(msg);
     for (int i = 0; i < 40; i++) {
         usleep(500000);
         read_status();
-        if (strcmp(cur_state, "COMPLETED") == 0) break;
+        if (selected_link(ssid)) break;
     }
-    if (strcmp(cur_state, "COMPLETED") != 0) return 0;
+    if (!selected_link(ssid)) return 0;
     toast("Getting an address...");
     renew_dhcp();
-    for (int i = 0; i < 30 && !cur_ip[0]; i++) { usleep(500000); read_status(); }
-    return 1;
+    /* Wait for an address that is not just the previous network's: either a
+     * different one, or the same one reappearing after being cleared. If
+     * DHCP hands back the same address without it ever clearing (rejoining
+     * the same network), the timeout below accepts it after a final read. */
+    int cleared = !cur_ip[0];
+    for (int i = 0; i < 30; i++) {
+        usleep(500000);
+        read_status();
+        if (!selected_link(ssid)) continue;
+        if (!cur_ip[0]) cleared = 1;
+        else if (cleared || strcmp(cur_ip, old_ip)) break;
+    }
+    read_status();
+    return selected_link(ssid);
 }
 
 static void connect_to(net *n) {
@@ -289,6 +310,7 @@ static void connect_to(net *n) {
     } else {
         snprintf(id, sizeof id, "%d", n->saved_id);
     }
+    read_status(); /* capture the old link/address immediately before switching */
     wpa("select_network", id, 0, 0);
     int ok = wait_connected(n->ssid);
     if (ok) {
