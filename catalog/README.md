@@ -15,6 +15,8 @@ The catalog is included by default from beta.8. Open Settings → Apps on a supp
 
 ## Contributing an app
 
+For quick UI iteration on macOS or Linux, Mitchell Hayes maintains an [unofficial desktop simulator](https://github.com/MitchellHayes/inkwell-simulator). It runs selected Inkwell apps and can exercise scripted taps and screenshots. Report simulator-specific issues in its own project, and use physical Kindles for device compatibility, suspend, networking, and display validation.
+
 Open one pull request per app. Add its lowercase, hyphenated ID to `catalog/index` and supply `catalog/<id>/manifest` and `catalog/<id>/README.md`. Updates should increment the manifest version.
 
 Follow the [manifest format and installer rules](../README.md#apps-from-a-catalog). Include:
